@@ -55,43 +55,70 @@ static void fill_sphere(VoxelWorld *w, float cx, float cy, float cz, float r, ui
 static void build_tree(VoxelWorld *w, int bx, int by, int bz, int trunk_h, int crown_r) {
     fill_box(w, bx, by, bz, bx + 1, by + trunk_h, bz + 1, FLV_CARAMEL_CRUNCH);
     fill_sphere(w, bx + 0.5f, (float)(by + trunk_h + crown_r - 1), bz + 0.5f, (float)crown_r, FLV_MATCHA);
+    fill_sphere(w, bx - 0.8f, (float)(by + trunk_h + crown_r - 2), bz + 1.2f, (float)(crown_r - 1), FLV_MATCHA);
+    fill_sphere(w, bx + 1.8f, (float)(by + trunk_h + crown_r - 2), bz - 0.4f, (float)(crown_r - 1), FLV_MATCHA);
 }
 
-static void build_house(VoxelWorld *w, int x0, int y0, int z0, int sx, int sy, int sz) {
+static void build_house(VoxelWorld *w, int x0, int y0, int z0, int sx, int sy, int sz, bool face_south) {
     fill_box(w, x0, y0, z0, x0 + sx - 1, y0 + sy - 1, z0 + sz - 1, FLV_VANILLA_BEAN);
-    /* Sugar-glass windows */
-    fill_box(w, x0 + 2, y0 + 2, z0, x0 + 4, y0 + 4, z0, FLV_BLUE_SUGAR);
-    fill_box(w, x0 + sx - 5, y0 + 2, z0, x0 + sx - 3, y0 + 4, z0, FLV_BLUE_SUGAR);
-    /* Chocolate door */
-    fill_box(w, x0 + sx/2 - 1, y0, z0, x0 + sx/2 + 1, y0 + 4, z0, FLV_CHOCO_ROLL);
-    /* Pitched strawberry shortcake roof */
+    int front_z = face_south ? (z0 + sz - 1) : z0;
+    /* Ventanas de azucar azul en la fachada (primer y segundo nivel) */
+    fill_box(w, x0 + 2, y0 + 2, front_z, x0 + 4, y0 + 4, front_z, FLV_BLUE_SUGAR);
+    fill_box(w, x0 + sx - 5, y0 + 2, front_z, x0 + sx - 3, y0 + 4, front_z, FLV_BLUE_SUGAR);
+    if (sy >= 10) {
+        fill_box(w, x0 + 2, y0 + 6, front_z, x0 + 4, y0 + 8, front_z, FLV_BLUE_SUGAR);
+        fill_box(w, x0 + sx - 5, y0 + 6, front_z, x0 + sx - 3, y0 + 8, front_z, FLV_BLUE_SUGAR);
+    }
+    /* Puerta de chocolate + escalon de cookies & cream */
+    fill_box(w, x0 + sx/2 - 1, y0, front_z, x0 + sx/2 + 1, y0 + 4, front_z, FLV_CHOCO_ROLL);
+    int step_z = face_south ? (front_z + 1) : (front_z - 1);
+    fill_box(w, x0 + sx/2 - 2, y0, step_z, x0 + sx/2 + 2, y0, step_z, FLV_COOKIES_CREAM);
+
+    /* Techo inclinado de pastel de fresa con alero */
     int roof_h = (sz + 1) / 2;
     if (roof_h > 6) roof_h = 6;
     for (int ry = 0; ry < roof_h; ry++) {
         fill_box(w, x0 - 1, y0 + sy + ry, z0 + ry - 1,
                  x0 + sx, y0 + sy + ry, z0 + sz - ry, FLV_STRAWBERRY);
     }
+    /* Chimenea de caramelo */
+    fill_box(w, x0 + sx - 4, y0 + sy + 1, z0 + sz/2 - 1,
+             x0 + sx - 3, y0 + sy + roof_h + 2, z0 + sz/2, FLV_CARAMEL_CRUNCH);
 }
 
-/* Neighbor's iconic Red Velvet Hatchback Car on Sycamore Lane! */
+/* Auto Hatchback RED VELVET del vecino en Sycamore Lane (Stage 0 mejorado!) */
 static void build_red_car(VoxelWorld *w, int cx, int cy, int cz) {
-    /* Lower body: 14 long (X), 4 tall (Y), 8 wide (Z) */
-    fill_box(w, cx, cy + 1, cz, cx + 13, cy + 4, cz + 7, FLV_RED_VELVET);
-    /* Upper cabin */
-    fill_box(w, cx + 3, cy + 5, cz + 1, cx + 10, cy + 7, cz + 6, FLV_RED_VELVET);
-    /* Blue sugar-glass windshield & windows */
-    fill_box(w, cx + 3, cy + 5, cz + 2, cx + 3, cy + 6, cz + 5, FLV_BLUE_SUGAR);
-    fill_box(w, cx + 10, cy + 5, cz + 2, cx + 10, cy + 6, cz + 5, FLV_BLUE_SUGAR);
-    fill_box(w, cx + 4, cy + 5, cz + 1, cx + 9, cy + 6, cz + 1, FLV_BLUE_SUGAR);
-    fill_box(w, cx + 4, cy + 5, cz + 6, cx + 9, cy + 6, cz + 6, FLV_BLUE_SUGAR);
-    /* Lemon Curd headlights */
+    /* Carroceria principal: 15 largo (X) x 4 alto (Y) x 8 ancho (Z) */
+    fill_box(w, cx, cy + 1, cz, cx + 14, cy + 4, cz + 7, FLV_RED_VELVET);
+    /* Parachoques delantero y trasero (cookies & cream cromado) */
+    fill_box(w, cx - 1, cy + 1, cz + 1, cx - 1, cy + 1, cz + 6, FLV_COOKIES_CREAM);
+    fill_box(w, cx + 15, cy + 1, cz + 1, cx + 15, cy + 1, cz + 6, FLV_COOKIES_CREAM);
+    /* Parrilla delantera oscura entre los faros */
+    fill_box(w, cx, cy + 2, cz + 3, cx, cy + 2, cz + 4, FLV_CHOCO_ROLL);
+    /* Cabina superior + techo */
+    fill_box(w, cx + 4, cy + 5, cz + 1, cx + 11, cy + 7, cz + 6, FLV_RED_VELVET);
+    /* Parabrisas y ventanas de azucar azul */
+    fill_box(w, cx + 4, cy + 5, cz + 2, cx + 4, cy + 6, cz + 5, FLV_BLUE_SUGAR);
+    fill_box(w, cx + 11, cy + 5, cz + 2, cx + 11, cy + 6, cz + 5, FLV_BLUE_SUGAR);
+    fill_box(w, cx + 5, cy + 5, cz + 1, cx + 10, cy + 6, cz + 1, FLV_BLUE_SUGAR);
+    fill_box(w, cx + 5, cy + 5, cz + 6, cx + 10, cy + 6, cz + 6, FLV_BLUE_SUGAR);
+    /* Espejos laterales */
+    set_vox(w, cx + 4, cy + 4, cz - 1, FLV_RED_VELVET);
+    set_vox(w, cx + 4, cy + 4, cz + 8, FLV_RED_VELVET);
+    /* Faros delanteros (Lemon Curd brillante) y calaveras traseras (Strawberry) */
     fill_box(w, cx, cy + 2, cz + 1, cx, cy + 3, cz + 2, FLV_LEMON_CURD);
     fill_box(w, cx, cy + 2, cz + 5, cx, cy + 3, cz + 6, FLV_LEMON_CURD);
-    /* 4 Chocolate Roll wheels */
-    fill_box(w, cx + 2, cy, cz,     cx + 4, cy + 2, cz + 1, FLV_CHOCO_ROLL);
-    fill_box(w, cx + 2, cy, cz + 6, cx + 4, cy + 2, cz + 7, FLV_CHOCO_ROLL);
-    fill_box(w, cx + 9, cy, cz,     cx + 11, cy + 2, cz + 1, FLV_CHOCO_ROLL);
-    fill_box(w, cx + 9, cy, cz + 6, cx + 11, cy + 2, cz + 7, FLV_CHOCO_ROLL);
+    fill_box(w, cx + 14, cy + 2, cz + 1, cx + 14, cy + 3, cz + 2, FLV_STRAWBERRY);
+    fill_box(w, cx + 14, cy + 2, cz + 5, cx + 14, cy + 3, cz + 6, FLV_STRAWBERRY);
+    /* 4 Llantas de Chocolate Roll + 1 rin central cromado por rueda */
+    fill_box(w, cx + 2,  cy, cz,     cx + 4,  cy + 2, cz + 1, FLV_CHOCO_ROLL);
+    fill_box(w, cx + 2,  cy, cz + 6, cx + 4,  cy + 2, cz + 7, FLV_CHOCO_ROLL);
+    fill_box(w, cx + 10, cy, cz,     cx + 12, cy + 2, cz + 1, FLV_CHOCO_ROLL);
+    fill_box(w, cx + 10, cy, cz + 6, cx + 12, cy + 2, cz + 7, FLV_CHOCO_ROLL);
+    set_vox(w, cx + 3,  cy + 1, cz,     FLV_COOKIES_CREAM);
+    set_vox(w, cx + 3,  cy + 1, cz + 7, FLV_COOKIES_CREAM);
+    set_vox(w, cx + 11, cy + 1, cz,     FLV_COOKIES_CREAM);
+    set_vox(w, cx + 11, cy + 1, cz + 7, FLV_COOKIES_CREAM);
 }
 
 /* Mark initial surface voxels (bit 0 of flags) so outside looks like real world,
@@ -140,43 +167,78 @@ static float smooth_noise2(float x, float z) {
 }
 
 static void generate_stage_sycamore(VoxelWorld *w) {
-    /* Deep layered ground: dark fudge bedrock + pistachio grass + road + sidewalks */
+    /* Suelo en capas: fudge oscuro debajo + pasto de pistache arriba */
     fill_box(w, 0, 0, 0, 63, 4, 63, FLV_DARK_FUDGE);
     fill_box(w, 0, 5, 0, 63, 7, 63, FLV_PISTACHIO);
 
-    /* Sycamore Lane asphalt road across Z=22..38 */
+    /* Calle Sycamore Lane (asfalto de chocolate oscuro) en Z=22..38 */
     fill_box(w, 0, 5, 22, 63, 7, 38, FLV_DARK_FUDGE);
-    /* Yellow lemon-curd road dashes */
+    /* Lineas amarillas centrales (Lemon Curd) */
     for (int x = 2; x < 62; x += 8) {
         fill_box(w, x, 7, 30, x + 3, 7, 30, FLV_LEMON_CURD);
     }
-    /* Cookies & Cream sidewalks along road */
+    /* Paso peatonal (cebra de vainilla) cerca del inicio */
+    for (int z = 23; z <= 37; z += 3) {
+        fill_box(w, 12, 7, z, 15, 7, z + 1, FLV_VANILLA_BEAN);
+    }
+    /* Banquetas de Cookies & Cream con bordes */
     fill_box(w, 0, 7, 18, 63, 8, 21, FLV_COOKIES_CREAM);
     fill_box(w, 0, 7, 39, 63, 8, 42, FLV_COOKIES_CREAM);
 
-    /* Neighbor's iconic RED VELVET CAR parked right in front of player! */
+    /* Auto RED VELVET del vecino estacionado justo frente al jugador */
     build_red_car(w, 25, 8, 24);
 
-    /* Your Birthday Party Table + Funfetti Cake on front lawn! */
-    fill_box(w, 12, 8, 10, 18, 10, 15, FLV_CARAMEL_CRUNCH);
-    fill_box(w, 13, 11, 11, 17, 14, 14, FLV_FUNFETTI);
-    fill_box(w, 15, 15, 12, 15, 16, 12, FLV_LEMON_CURD); /* Candle */
+    /* Mesa de Fiesta de Cumpleanos + Pastel Funfetti de 2 pisos + 3 velas! */
+    fill_box(w, 10, 8, 9,  10, 9, 9,  FLV_CARAMEL_CRUNCH);
+    fill_box(w, 18, 8, 9,  18, 9, 9,  FLV_CARAMEL_CRUNCH);
+    fill_box(w, 10, 8, 15, 10, 9, 15, FLV_CARAMEL_CRUNCH);
+    fill_box(w, 18, 8, 15, 18, 9, 15, FLV_CARAMEL_CRUNCH);
+    fill_box(w, 10, 10, 9, 18, 10, 15, FLV_VANILLA_BEAN); /* Mantel */
+    fill_box(w, 12, 11, 10, 16, 13, 14, FLV_FUNFETTI);    /* Piso 1 pastel */
+    fill_box(w, 13, 14, 11, 15, 15, 13, FLV_STRAWBERRY);  /* Piso 2 pastel */
+    set_vox(w, 13, 16, 12, FLV_LEMON_CURD);               /* Velas */
+    set_vox(w, 14, 16, 12, FLV_LEMON_CURD);
+    set_vox(w, 15, 16, 12, FLV_LEMON_CURD);
 
-    /* Neighbor houses on both sides of Sycamore Lane */
-    build_house(w, 8,  8, 45, 16, 10, 13);
-    build_house(w, 34, 8, 45, 18, 11, 14);
-    build_house(w, 36, 8, 3,  16, 10, 12);
+    /* Cerca blanca de vainilla + flores en los jardines */
+    for (int x = 2; x <= 60; x += 2) {
+        if (x < 22 || x > 32) {
+            fill_box(w, x, 8, 17, x, 9, 17, FLV_VANILLA_BEAN);
+        }
+        if (x < 14 || (x > 20 && x < 40) || x > 46) {
+            fill_box(w, x, 8, 43, x, 9, 43, FLV_VANILLA_BEAN);
+        }
+    }
+    /* Flores de fresa y limon en el cesped */
+    set_vox(w, 21, 8, 13, FLV_STRAWBERRY);
+    set_vox(w, 23, 8, 15, FLV_LEMON_CURD);
+    set_vox(w, 30, 8, 14, FLV_STRAWBERRY);
+    set_vox(w, 28, 8, 46, FLV_LEMON_CURD);
 
-    /* Matcha Sponge Trees */
-    build_tree(w, 5,  8, 8,  5, 4);
+    /* Faroles de calle de caramelo con lampara de limon */
+    int lamps[3][2] = {{20, 39}, {44, 20}, {46, 39}};
+    for (int i = 0; i < 3; i++) {
+        int lx = lamps[i][0], lz = lamps[i][1];
+        fill_box(w, lx, 9, lz, lx, 16, lz, FLV_CHOCO_ROLL);
+        fill_box(w, lx, 17, lz, lx, 18, lz, FLV_LEMON_CURD);
+    }
+
+    /* Casas del vecindario a ambos lados de Sycamore Lane */
+    build_house(w, 8,  8, 45, 16, 10, 13, false);
+    build_house(w, 34, 8, 45, 18, 11, 14, false);
+    build_house(w, 36, 8, 3,  16, 10, 12, true);
+
+    /* Arboles esponjosos de Matcha */
+    build_tree(w, 4,  8, 7,  5, 4);
     build_tree(w, 26, 8, 6,  6, 4);
     build_tree(w, 56, 8, 10, 5, 4);
     build_tree(w, 56, 8, 48, 6, 4);
 
-    /* Fluffy Cotton Candy clouds high up */
+    /* Nubes de algodon de azucar en el cielo */
     fill_sphere(w, 16, 36, 20, 4.5f, FLV_COTTON_CANDY);
     fill_sphere(w, 21, 37, 21, 3.8f, FLV_COTTON_CANDY);
     fill_sphere(w, 48, 40, 42, 5.0f, FLV_COTTON_CANDY);
+    fill_sphere(w, 53, 41, 40, 3.8f, FLV_COTTON_CANDY);
 }
 
 static void generate_stage_sweetville(VoxelWorld *w) {
@@ -477,6 +539,40 @@ bool world_raycast(const VoxelWorld *w, float ox, float oy, float oz,
             }
         }
         if (t > tmax) return false;
+    }
+    return false;
+}
+
+/* Rayo corto ultrarrapido hacia el sol para calcular sombras reales en CPU (solo max_steps pasos) */
+bool world_raycast_shadow(const VoxelWorld *w, float ox, float oy, float oz,
+                          float dx, float dy, float dz, int max_steps) {
+    int ix = (int)floorf(ox);
+    int iy = (int)floorf(oy);
+    int iz = (int)floorf(oz);
+    if ((unsigned)ix >= WORLD_X || (unsigned)iy >= WORLD_Y || (unsigned)iz >= WORLD_Z) return false;
+
+    int stepX = dx >= 0.0f ? 1 : -1;
+    int stepY = dy >= 0.0f ? 1 : -1;
+    int stepZ = dz >= 0.0f ? 1 : -1;
+
+    float tDeltaX = fabsf(dx) > 1e-5f ? fabsf(1.0f / dx) : 1e30f;
+    float tDeltaY = fabsf(dy) > 1e-5f ? fabsf(1.0f / dy) : 1e30f;
+    float tDeltaZ = fabsf(dz) > 1e-5f ? fabsf(1.0f / dz) : 1e30f;
+
+    float tMaxX = (stepX > 0 ? (ix + 1.0f - ox) : (ox - ix)) * tDeltaX;
+    float tMaxY = (stepY > 0 ? (iy + 1.0f - oy) : (oy - iy)) * tDeltaY;
+    float tMaxZ = (stepZ > 0 ? (iz + 1.0f - oz) : (oz - iz)) * tDeltaZ;
+
+    for (int step = 0; step < max_steps; step++) {
+        if (tMaxX < tMaxY) {
+            if (tMaxX < tMaxZ) { tMaxX += tDeltaX; ix += stepX; }
+            else               { tMaxZ += tDeltaZ; iz += stepZ; }
+        } else {
+            if (tMaxY < tMaxZ) { tMaxY += tDeltaY; iy += stepY; }
+            else               { tMaxZ += tDeltaZ; iz += stepZ; }
+        }
+        if ((unsigned)ix >= WORLD_X || (unsigned)iy >= WORLD_Y || (unsigned)iz >= WORLD_Z) return false;
+        if (w->voxels[vox_idx(ix, iy, iz)] != 0) return true;
     }
     return false;
 }

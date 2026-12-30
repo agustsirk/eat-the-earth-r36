@@ -9,9 +9,9 @@
 #define SCREEN_W 360
 #define SCREEN_H 360
 
-/* 3D software voxel render resolution (upscaled cleanly to SCREEN_W x SCREEN_H) */
-#define RENDER_W 180
-#define RENDER_H 180
+/* Maximum 3D software voxel render resolution (selectable: 180p, 240p, 360p) */
+#define MAX_RENDER_W 360
+#define MAX_RENDER_H 360
 
 /* Voxel world dimensions (64x64x64 = 256 KB, L2 cache friendly on RK3326) */
 #define WORLD_X 64
@@ -196,8 +196,10 @@ typedef struct {
     bool quit_requested;
 
     /* Performance / rendering */
-    uint32_t render_buf[RENDER_W * RENDER_H];
+    uint32_t render_buf[MAX_RENDER_W * MAX_RENDER_H];
     uint32_t ui_buf[SCREEN_W * SCREEN_H];
+    int gfx_quality;         /* 0=180p FAST, 1=240p HD (default), 2=360p ULTRA */
+    bool gfx_shadows;        /* Real sun shadows + bite depth AO */
     bool show_fps;
     float fps;
     int num_threads;
@@ -234,6 +236,8 @@ void world_generate(VoxelWorld *w, int stage);
 bool world_raycast(const VoxelWorld *w, float ox, float oy, float oz,
                    float dx, float dy, float dz, float max_dist,
                    int *hx, int *hy, int *hz, float *hdist, int *hface);
+bool world_raycast_shadow(const VoxelWorld *w, float ox, float oy, float oz,
+                          float dx, float dy, float dz, int max_steps);
 int world_carve(Game *g, int cx, int cy, int cz, float radius, BiteShape shape,
                 uint8_t *first_flavor, double *out_calories);
 void world_undo(Game *g);

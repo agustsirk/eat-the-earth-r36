@@ -182,6 +182,8 @@ void game_init(Game *g) {
     memset(g, 0, sizeof(*g));
     g->state = STATE_TITLE;
     g->num_threads = 4;
+    g->gfx_quality = 1;      /* 240x240 HD por defecto (escala 3x exacta a 720x720 en R36 Ultra) */
+    g->gfx_shadows = true;   /* Sombras solares reales + profundidad AO en mordidas */
     game_new_run(g);
 }
 
@@ -639,7 +641,7 @@ void game_update(Game *g, float dt) {
             break;
 
         case STATE_PAUSE: {
-            const int items = 6;
+            const int items = 7;
             if (g->btn_up_just)   { g->menu_cursor = (g->menu_cursor + items - 1) % items; audio_play_ui(false); }
             if (g->btn_down_just) { g->menu_cursor = (g->menu_cursor + 1) % items; audio_play_ui(false); }
             if (g->btn_cancel_just || g->btn_pause_just) {
@@ -660,12 +662,14 @@ void game_update(Game *g, float dt) {
                     else if (g->save.speed_mult == 4) g->save.speed_mult = 10;
                     else g->save.speed_mult = 1;
                 } else if (g->menu_cursor == 3) {
-                    g->show_fps = !g->show_fps;
+                    /* Calidad 3D: 180p FAST -> 240p HD -> 360p ULTRA */
+                    g->gfx_quality = (g->gfx_quality + 1) % 3;
                 } else if (g->menu_cursor == 4) {
-                    game_save(g, "save.dat");
-                    game_show_toast(g, "GAME SAVED!", "PROGRESS STORED", 0x66EE88);
-                    g->state = STATE_PLAYING;
+                    /* Sombras del sol + AO en tiempo real */
+                    g->gfx_shadows = !g->gfx_shadows;
                 } else if (g->menu_cursor == 5) {
+                    g->show_fps = !g->show_fps;
+                } else if (g->menu_cursor == 6) {
                     game_save(g, "save.dat");
                     g->quit_requested = true;
                 }

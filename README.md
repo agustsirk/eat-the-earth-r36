@@ -38,6 +38,17 @@ Reimplementación nativa en **C + SDL2 puro** (sin dependencias externas, motor 
    - **Batocera / Knulli**: `/userdata/roms/ports/`
 3. Reinicia EmulationStation / refresca la lista de juegos y abre **Ports → Eat the Earth**.
 
+## Mejoras Gráficas v2 (100% CPU + SDL2, sin OpenGL)
+- **Primer crecimiento (*Sycamore Lane*) en alta calidad**: auto Red Velvet con parachoques, parrilla, espejos, faros luminosos y rines; pastel de cumpleaños de 2 pisos con velas, cerca blanca, flores, paso peatonal, faroles y casas con chimenea y tejas.
+- **Texturas procedurales sub-voxel (UV)**: capas de betún ondulado y bizcocho poroso al morder, brillo automotriz, reflejo en ventanas, tablones en casas, tejas y olas animadas en el Océano Pacífico.
+- **Sombras solares reales + Oclusión Ambiental (AO)**: profundidad 3D real dentro de cada mordida y sombras proyectadas en la calle.
+- **Etapa final (*Planet Earth*) intacta y probada**: mantiene el rendimiento fluido original.
+- **Menú de Pausa experimental**: cambia en vivo `3D QUALITY (180P / 240P HD / 360P ULTRA)`, `SHADOWS + AO (ON/OFF)` y `FPS COUNTER` para ver cómo cada técnica afecta los FPS en tu R36 Ultra.
+
+## Guía rápida para aprender juntos en el código
+- **`src/world.c`** (`build_red_car`, `generate_stage_sycamore`): construye objetos 3D usando cajas (`fill_box`) y esferas (`fill_sphere`). ¡Prueba cambiar colores o añadir un segundo auto!
+- **`src/renderer.c`** (`sample_surface_color`, `compute_edge_ao`, `render_scanlines`): tiene comentarios en español explicando raycasting DDA, coordenadas UV, sombras del sol y oclusión ambiental.
+
 ## Compilar desde código fuente
 - **PC Linux (x86_64)**: `make && ./eattheearth`
-- **ARM64 (RK3326 / R36 Ultra)**: compilado con Debian Bullseye (`glibc <= 2.31`), `-O3 -mcpu=cortex-a35`, enlazado únicamente a `libSDL2`, `libm`, `libpthread` y `libc`.
+- **ARM64 (RK3326 / R36 Ultra)**: `make aarch64 && make package` (Debian Bullseye `GLIBC_2.17`, `-O3 -mcpu=cortex-a35`, enlazado solo a `libSDL2`, `libm`, `libpthread` y `libc`).

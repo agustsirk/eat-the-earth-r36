@@ -1,3 +1,24 @@
+/*
+ * ============================================================================
+ *  RENDERIZADOR 3D VOXEL EN C PURO + SDL2 (Sin OpenGL, 100% compatible RK3326)
+ * ============================================================================
+ *  Guia rapida para aprender como funciona cada tecnica grafica en este archivo:
+ *   1. Raycasting DDA: Lanza 1 rayo por pixel desde la camara hacia el mundo
+ *      voxel 64x64x64 (world_raycast).
+ *   2. Coordenadas UV sub-voxel (0.0 a 1.0 dentro de cada cara del cubo):
+ *      Nos permiten dibujar detalles finos (betun ondulado, poros de bizcocho,
+ *      ventanas con reflejo, olas en el mar, faros brillantes) sin aumentar
+ *      la memoria del mundo.
+ *   3. Sombras solares (Shadow Ray): Desde el punto donde golpeo la vista,
+ *      lanzamos un rayo cortito hacia el sol. Si choca con un bloque, ese pixel
+ *      esta en sombra real!
+ *   4. Oclusion Ambiental (AO): Revisamos los bloques vecinos en las esquinas
+ *      para oscurecer hendiduras y mordidas, dando profundidad 3D real.
+ *   5. Multihilo (4 nucleos): Dividimos la pantalla en 4 franjas horizontales
+ *      para aprovechar los 4 nucleos Cortex-A35 de la R36 Ultra.
+ * ============================================================================
+ */
+
 #include "game.h"
 #include "font.h"
 #include <math.h>
@@ -6,7 +27,7 @@
 #include <string.h>
 #include <pthread.h>
 
-/* ---------------- Color utilities ---------------- */
+/* ---------------- Utilidades de color ---------------- */
 static inline uint32_t scale_rgb(uint32_t rgb, float f) {
     int r = (int)(((rgb >> 16) & 0xFF) * f);
     int g = (int)(((rgb >> 8) & 0xFF) * f);
@@ -26,13 +47,28 @@ static inline uint32_t lerp_rgb(uint32_t a, uint32_t b, float t) {
     return 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)bl;
 }
 
+static inline uint32_t add_rgb(uint32_t a, int dr, int dg, int db) {
+    int r = (int)((a >> 16) & 0xFF) + dr;
+    int g = (int)((a >> 8) & 0xFF) + dg;
+    int b = (int)(a & 0xFF) + db;
+    if (r < 0) r = 0; else if (r > 255) r = 255;
+    if (g < 0) g = 0; else if (g > 255) g = 255;
+    if (b < 0) b = 0; else if (b > 255) b = 255;
+    return 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+}
+
 static inline uint32_t vox_hash(int x, int y, int z) {
     uint32_t h = (uint32_t)(x * 374761393u + y * 668265263u + z * 1274126177u);
     h = (h ^ (h >> 13)) * 1274126177u;
     return h ^ (h >> 16);
 }
 
-/* ---------------- Persistent Worker Thread Pool (4-core RK3326 friendly) ---------------- */
+static inline bool solid_safe(const VoxelWorld *w, int x, int y, int z) {
+    if ((unsigned)x >= WORLD_X || (unsigned)y >= WORLD_Y || (unsigned)z >= WORLD_Z) return false;
+    return w->voxels[vox_idx(x, y, z)] != 0;
+}
+
+/* ---------------- Pool de hilos persistente (4 nucleos RK3326) ---------------- */
 #define MAX_WORKERS 3
 
 typedef struct {
@@ -42,8 +78,10 @@ typedef struct {
     float right_x, right_y, right_z;
     float up_x, up_y, up_z;
     uint32_t *out_buf;
+    int rw, rh;           /* Resolucion 3D actual: 180, 240 o 360 */
     int stage;
     float anim_time;
+    bool use_shadows;
     bool highlight_target;
     int tx, ty, tz;
 } RenderJob;
@@ -58,21 +96,192 @@ static int g_job_gen = 0;
 static int g_workers_done = 0;
 static RenderJob g_cur_job;
 
+/* Direccion normalizada del sol (iluminacion calida desde arriba-derecha) */
+static const float SUN_X =  0.46f;
+static const float SUN_Y =  0.80f;
+static const float SUN_Z =  0.38f;
+
+/*
+ * Calcula la textura procedural sub-voxel usando las coordenadas locales (u, v)
+ * de la cara golpeada por el rayo (0.0 .. 1.0).
+ */
+static uint32_t sample_surface_color(int fi, bool is_crust, int hx, int hy, int hz,
+                                     int hface, float u, float v, float anim_time) {
+    /* Coordenada discreta 4x4 dentro de cada bloque para detalle pixel-art nitido */
+    int tu = (int)(u * 4.0f); if (tu < 0) tu = 0; else if (tu > 3) tu = 3;
+    int tv = (int)(v * 4.0f); if (tv < 0) tv = 0; else if (tv > 3) tv = 3;
+    uint32_t sub_h = vox_hash(hx * 4 + tu, hy * 4 + tv, hz * 4 + hface);
+
+    if (!is_crust) {
+        /* === INTERIOR EXCAVADO: PASTEL CON CAPAS DE BETUN Y BIZCOCHO POROSO === */
+        /* Onda suave en la linea del betun para que parezca crema untada real */
+        float wave = sinf((u + (float)((hx + hz) & 3)) * 6.28318f) * 0.10f;
+        float ly = v + wave;
+
+        /* En caras laterales, dibujamos una franja gruesa de betun cremoso en el centro
+           y bizcocho esponjoso arriba/abajo! En caras horizontales alternamos capas por Y. */
+        bool is_cream;
+        if (hface == 2 || hface == 3) {
+            is_cream = ((hy & 1) == 0);
+        } else {
+            is_cream = (ly > 0.34f && ly < 0.64f);
+        }
+
+        if (fi == 8) {
+            /* Funfetti Birthday: chispas arcoiris en cada bocado! */
+            static const uint32_t SPRINKLES[4] = {0xFF4488, 0x33CCFF, 0xFFDD22, 0x44EE66};
+            if ((sub_h & 15) == 0) return SPRINKLES[(sub_h >> 4) & 3];
+            return is_cream ? FLAVORS[fi].cream_rgb : FLAVORS[fi].sponge_rgb;
+        }
+        if (fi == 17) {
+            /* Mint Chip: chispas de chocolate oscuro dentro del bizcocho de menta */
+            if ((sub_h & 15) == 0) return 0x261610;
+            return is_cream ? FLAVORS[fi].cream_rgb : FLAVORS[fi].sponge_rgb;
+        }
+        if (fi == 19) {
+            /* Molten Lava Ganache: chocolate fundido pulsante */
+            float glow = 0.85f + 0.25f * sinf(anim_time * 4.0f + (hx + hy + hz) * 0.5f);
+            return scale_rgb(is_cream ? FLAVORS[fi].cream_rgb : FLAVORS[fi].crust_rgb, glow);
+        }
+
+        if (is_cream) {
+            /* Betun suave con leve sombreado brillante en el borde superior */
+            float sheen = (ly > 0.44f && ly < 0.54f) ? 1.05f : 0.96f;
+            return scale_rgb(FLAVORS[fi].cream_rgb, sheen);
+        } else {
+            /* Bizcocho esponjoso: poros diminutos (migas oscuras y claras) */
+            float pore = ((sub_h & 7) == 0) ? 0.78f : (0.92f + ((sub_h & 0x1F) / 31.0f) * 0.16f);
+            return scale_rgb(FLAVORS[fi].sponge_rgb, pore);
+        }
+    }
+
+    /* === SUPERFICIE EXTERIOR: TEXTURAS PROCEDURALES DEL MUNDO === */
+    uint32_t base = FLAVORS[fi].crust_rgb;
+
+    switch (fi) {
+        case 0: { /* RED VELVET CAR: pintura roja brillante con reflejo y linea de panel */
+            if (hface == 3) {
+                /* Reflejo suave en el cofre y techo */
+                float gloss = 1.0f + 0.10f * sinf((u + v) * 3.14159f);
+                return scale_rgb(base, gloss);
+            }
+            if (v < 0.08f || v > 0.94f) return scale_rgb(base, 0.84f); /* Junta sutil de puerta/panel */
+            float sheen = (v > 0.65f && v < 0.82f) ? 1.14f : 1.0f;     /* Brillo de pintura automotriz */
+            return scale_rgb(base, sheen);
+        }
+        case 1: { /* CHOCO ROLL (llantas, parrilla y puertas): labrado oscuro elegante */
+            float groove = ((tv & 1) == 0) ? 0.84f : 1.04f;
+            float grain = 0.94f + ((sub_h & 7) / 56.0f);
+            return scale_rgb(base, groove * grain);
+        }
+        case 2: { /* DARK FUDGE (asfalto): granulado fino de carretera */
+            float grit = 0.88f + ((sub_h & 15) / 15.0f) * 0.22f;
+            return scale_rgb(base, grit);
+        }
+        case 3: { /* COOKIES & CREAM (banqueta y parachoques): losas con junta sutil */
+            if (u < 0.05f || v < 0.05f) return scale_rgb(base, 0.84f);
+            float speck = ((sub_h & 15) == 0) ? 0.90f : 1.02f;
+            return scale_rgb(base, speck);
+        }
+        case 4:   /* PISTACHIO (pasto) */
+        case 5: { /* MATCHA (arboles): textura organica de hojas y briznas */
+            float leaf = 0.86f + ((sub_h & 15) / 15.0f) * 0.26f;
+            return scale_rgb(base, leaf);
+        }
+        case 6: { /* VANILLA BEAN (paredes de casa): tablones horizontales */
+            if (hface != 2 && hface != 3 && (tv == 0)) return scale_rgb(base, 0.88f);
+            return scale_rgb(base, 0.96f + ((sub_h & 7) / 64.0f));
+        }
+        case 7: { /* STRAWBERRY (techos): tejas escalonadas */
+            if (tv == 0 || ((tu + (tv >> 1)) & 3) == 0) return scale_rgb(base, 0.84f);
+            return scale_rgb(base, 1.04f);
+        }
+        case 8: { /* FUNFETTI (pastel de cumpleanos): betun + chispas visibles por fuera! */
+            static const uint32_t SP[4] = {0xFF3388, 0x33BBFF, 0xFFEE22, 0x55EE55};
+            if ((sub_h & 7) == 0) return SP[(sub_h >> 3) & 3];
+            return base;
+        }
+        case 9: { /* LEMON CURD (faros y velas): cristal ambar luminoso con leve trama */
+            float glow = (tv == 1 || tv == 2) ? 1.12f : 0.96f;
+            if (u < 0.06f || v < 0.06f) return scale_rgb(base, 0.82f);
+            return scale_rgb(0xFFF08A, glow);
+        }
+        case 10: { /* BLUE SUGAR (ventanas): marco oscuro + destello diagonal en cristal */
+            if (u < 0.10f || u > 0.90f || v < 0.10f || v > 0.90f) return 0x2F4A66;
+            float diag = fabsf((u - v) - 0.12f);
+            if (diag < 0.13f) return 0xDCF4FF; /* Reflejo del cielo en el vidrio */
+            return base;
+        }
+        case 13: { /* BLUEBERRY JELLY (Oceano Pacifico): olas animadas con brillo solar */
+            float wave = sinf((hx + u) * 1.4f + anim_time * 3.0f) * cosf((hz + v) * 1.2f - anim_time * 2.2f);
+            if (wave > 0.72f) return 0x99D8FF; /* Espuma/destello de ola */
+            return scale_rgb(base, 0.90f + wave * 0.14f);
+        }
+        default: {
+            float grain = 0.92f + ((sub_h & 0x1F) / 31.0f) * 0.16f;
+            return scale_rgb(base, grain);
+        }
+    }
+}
+
+/*
+ * Calcula Oclusion Ambiental (AO) suave en bordes y esquinas de la cara golpeada.
+ * Hace que cada agujero excavado en el pastel tenga sombra suave y volumen 3D!
+ */
+static float compute_edge_ao(const VoxelWorld *w, int hx, int hy, int hz, int hface, float u, float v) {
+    /* Desplazamiento hacia el voxel vacio frente a la cara */
+    static const int NX[6] = {-1, 1,  0, 0,  0, 0};
+    static const int NY[6] = { 0, 0, -1, 1,  0, 0};
+    static const int NZ[6] = { 0, 0,  0, 0, -1, 1};
+    int ax = hx + NX[hface];
+    int ay = hy + NY[hface];
+    int az = hz + NZ[hface];
+
+    float ao = 1.0f;
+    if (hface == 2 || hface == 3) {
+        /* Cara horizontal (u=x, v=z): revisa los 4 vecinos laterales */
+        if (solid_safe(w, ax - 1, ay, az)) ao -= (1.0f - u) * 0.24f;
+        if (solid_safe(w, ax + 1, ay, az)) ao -= u * 0.24f;
+        if (solid_safe(w, ax, ay, az - 1)) ao -= (1.0f - v) * 0.24f;
+        if (solid_safe(w, ax, ay, az + 1)) ao -= v * 0.24f;
+    } else if (hface == 0 || hface == 1) {
+        /* Cara X (u=z, v=y): revisa arriba/abajo/izquierda/derecha */
+        if (solid_safe(w, ax, ay - 1, az)) ao -= (1.0f - v) * 0.26f;
+        if (solid_safe(w, ax, ay + 1, az)) ao -= v * 0.26f;
+        if (solid_safe(w, ax, ay, az - 1)) ao -= (1.0f - u) * 0.22f;
+        if (solid_safe(w, ax, ay, az + 1)) ao -= u * 0.22f;
+    } else {
+        /* Cara Z (u=x, v=y): revisa arriba/abajo/izquierda/derecha */
+        if (solid_safe(w, ax, ay - 1, az)) ao -= (1.0f - v) * 0.26f;
+        if (solid_safe(w, ax, ay + 1, az)) ao -= v * 0.26f;
+        if (solid_safe(w, ax - 1, ay, az)) ao -= (1.0f - u) * 0.22f;
+        if (solid_safe(w, ax + 1, ay, az)) ao -= u * 0.22f;
+    }
+    if (ao < 0.52f) ao = 0.52f;
+    return ao;
+}
+
 static void render_scanlines(const RenderJob *job, int y0, int y1) {
     const VoxelWorld *w = &job->g->world;
     const StageDef *st = &STAGES[job->stage];
     const float fov = 0.78f;
     const float max_dist = st->is_space ? 96.0f : 78.0f;
+    const int rw = job->rw, rh = job->rh;
+    const float inv_rw = 1.0f / (float)rw;
+    const float inv_rh = 1.0f / (float)rh;
 
-    /* Face shading multipliers: 0:-X, 1:+X, 2:-Y(bottom), 3:+Y(top), 4:-Z, 5:+Z */
-    static const float FACE_SHADE[6] = { 0.82f, 0.90f, 0.62f, 1.08f, 0.76f, 0.94f };
+    /* Iluminacion direccional segun normal de cara: 0:-X, 1:+X, 2:-Y, 3:+Y(arriba), 4:-Z, 5:+Z */
+    static const float FACE_SHADE[6] = { 0.80f, 0.96f, 0.60f, 1.08f, 0.76f, 0.92f };
+    static const float NRM_X[6] = {-1.0f, 1.0f,  0.0f, 0.0f,  0.0f, 0.0f};
+    static const float NRM_Y[6] = { 0.0f, 0.0f, -1.0f, 1.0f,  0.0f, 0.0f};
+    static const float NRM_Z[6] = { 0.0f, 0.0f,  0.0f, 0.0f, -1.0f, 1.0f};
 
     for (int py = y0; py < y1; py++) {
-        float ny = (1.0f - 2.0f * ((py + 0.5f) / (float)RENDER_H)) * fov;
-        uint32_t *row = job->out_buf + py * RENDER_W;
+        float ny = (1.0f - 2.0f * ((py + 0.5f) * inv_rh)) * fov;
+        uint32_t *row = job->out_buf + py * rw;
 
-        for (int px = 0; px < RENDER_W; px++) {
-            float nx = (2.0f * ((px + 0.5f) / (float)RENDER_W) - 1.0f) * fov;
+        for (int px = 0; px < rw; px++) {
+            float nx = (2.0f * ((px + 0.5f) * inv_rw) - 1.0f) * fov;
 
             float dx = job->fwd_x + job->right_x * nx + job->up_x * ny;
             float dy = job->fwd_y + job->right_y * nx + job->up_y * ny;
@@ -80,14 +289,14 @@ static void render_scanlines(const RenderJob *job, int y0, int y1) {
             float inv_len = 1.0f / sqrtf(dx*dx + dy*dy + dz*dz);
             dx *= inv_len; dy *= inv_len; dz *= inv_len;
 
-            /* Sky color */
+            /* Cielo degradado + sol brillante en etapas diurnas o estrellas en el espacio */
             float sky_t = 0.5f - dy * 0.65f;
             if (sky_t < 0.0f) sky_t = 0.0f;
             if (sky_t > 1.0f) sky_t = 1.0f;
             uint32_t sky_col = lerp_rgb(st->sky_top, st->sky_bot, sky_t);
 
             if (st->is_space) {
-                /* Twinkling starfield in space! */
+                /* Etapa 4 (Espacio): intacta y probada */
                 int sx = (int)floorf(dx * 55.0f);
                 int sy = (int)floorf(dy * 55.0f);
                 int sz = (int)floorf(dz * 55.0f);
@@ -95,6 +304,15 @@ static void render_scanlines(const RenderJob *job, int y0, int y1) {
                 if ((sh & 0xFF) == 0) {
                     uint32_t star = ((sh >> 8) & 1) ? 0xFFF2CC : 0xCCE6FF;
                     sky_col = 0xFF000000u | star;
+                }
+            } else {
+                /* Sol calido con halo atmosferico en el cielo diurno */
+                float sun_dot = dx * SUN_X + dy * SUN_Y + dz * SUN_Z;
+                if (sun_dot > 0.992f) {
+                    sky_col = 0xFFFFFCE0u;
+                } else if (sun_dot > 0.92f) {
+                    float halo = (sun_dot - 0.92f) / 0.072f;
+                    sky_col = lerp_rgb(sky_col, 0xFFF4B8, halo * halo * 0.65f);
                 }
             }
 
@@ -108,54 +326,81 @@ static void render_scanlines(const RenderJob *job, int y0, int y1) {
                 int fi = (flv >= 1 && flv <= NUM_FLAVORS) ? (flv - 1) : 0;
 
                 uint32_t base_rgb;
-                if (flg & 1) {
-                    /* Original exterior crust (looks like car, grass, ocean, planet surface) */
-                    base_rgb = FLAVORS[fi].crust_rgb;
-                    /* Subtle organic shimmer on exterior */
-                    uint32_t h = vox_hash(hx, hy, hz);
-                    float grain = 0.94f + ((h & 0x1F) / 31.0f) * 0.12f;
-                    base_rgb = scale_rgb(base_rgb, grain);
-                } else {
-                    /* CARVED INTERIOR: delicious multi-layered cake sponge + frosting stripes! */
-                    uint32_t h = vox_hash(hx, hy, hz);
-                    bool is_cream = ((hy & 1) == 0);
-                    if (fi == 8) {
-                        /* Funfetti Birthday: rainbow sprinkles in cream/sponge! */
-                        static const uint32_t SPRINKLES[4] = {0xFF4488, 0x44CCFF, 0xFFDD33, 0x55EE66};
-                        base_rgb = ((h & 7) == 0) ? SPRINKLES[(h >> 3) & 3] :
-                                   (is_cream ? FLAVORS[fi].cream_rgb : FLAVORS[fi].sponge_rgb);
-                    } else if (fi == 17) {
-                        /* Mint Chip: chocolate chips inside mint sponge! */
-                        base_rgb = ((h & 7) == 0) ? 0x2B1B14 :
-                                   (is_cream ? FLAVORS[fi].cream_rgb : FLAVORS[fi].sponge_rgb);
-                    } else if (fi == 19) {
-                        /* Molten Lava Ganache: glowing caramel/lava veins! */
-                        float glow = 0.85f + 0.25f * sinf(job->anim_time * 4.0f + (hx + hy + hz) * 0.5f);
-                        base_rgb = scale_rgb(is_cream ? FLAVORS[fi].cream_rgb : FLAVORS[fi].crust_rgb, glow);
+                float shade = FACE_SHADE[hface % 6];
+
+                if (st->is_space) {
+                    /* Etapa 4 (Planeta Tierra en el espacio): conservamos el shader probado */
+                    if (flg & 1) {
+                        uint32_t h = vox_hash(hx, hy, hz);
+                        base_rgb = scale_rgb(FLAVORS[fi].crust_rgb, 0.94f + ((h & 0x1F) / 31.0f) * 0.12f);
                     } else {
-                        base_rgb = is_cream ? FLAVORS[fi].cream_rgb : FLAVORS[fi].sponge_rgb;
-                        float crumb = 0.90f + ((h & 0x1F) / 31.0f) * 0.18f;
-                        base_rgb = scale_rgb(base_rgb, crumb);
+                        uint32_t h = vox_hash(hx, hy, hz);
+                        bool is_cream = ((hy & 1) == 0);
+                        if (fi == 8) {
+                            static const uint32_t SP[4] = {0xFF4488, 0x44CCFF, 0xFFDD33, 0x55EE66};
+                            base_rgb = ((h & 7) == 0) ? SP[(h >> 3) & 3] :
+                                       (is_cream ? FLAVORS[fi].cream_rgb : FLAVORS[fi].sponge_rgb);
+                        } else if (fi == 17) {
+                            base_rgb = ((h & 7) == 0) ? 0x2B1B14 :
+                                       (is_cream ? FLAVORS[fi].cream_rgb : FLAVORS[fi].sponge_rgb);
+                        } else if (fi == 19) {
+                            float glow = 0.85f + 0.25f * sinf(job->anim_time * 4.0f + (hx + hy + hz) * 0.5f);
+                            base_rgb = scale_rgb(is_cream ? FLAVORS[fi].cream_rgb : FLAVORS[fi].crust_rgb, glow);
+                        } else {
+                            base_rgb = is_cream ? FLAVORS[fi].cream_rgb : FLAVORS[fi].sponge_rgb;
+                            base_rgb = scale_rgb(base_rgb, 0.90f + ((h & 0x1F) / 31.0f) * 0.18f);
+                        }
+                    }
+                } else {
+                    /* Etapas 0..3 (especialmente Sycamore Lane):
+                       Calculamos el punto exacto de impacto y las coordenadas UV (0..1) */
+                    float hit_x = job->cam_x + dx * hdist;
+                    float hit_y = job->cam_y + dy * hdist;
+                    float hit_z = job->cam_z + dz * hdist;
+                    float u, v;
+                    if (hface == 2 || hface == 3) {
+                        u = hit_x - floorf(hit_x);
+                        v = hit_z - floorf(hit_z);
+                    } else if (hface == 0 || hface == 1) {
+                        u = hit_z - floorf(hit_z);
+                        v = hit_y - floorf(hit_y);
+                    } else {
+                        u = hit_x - floorf(hit_x);
+                        v = hit_y - floorf(hit_y);
+                    }
+
+                    base_rgb = sample_surface_color(fi, (flg & 1) != 0, hx, hy, hz, hface, u, v, job->anim_time);
+
+                    /* Sombras reales + Oclusion Ambiental en esquinas y mordidas! */
+                    if (job->use_shadows) {
+                        shade *= compute_edge_ao(w, hx, hy, hz, hface, u, v);
+
+                        /* Solo lanzamos rayo de sombra si la cara mira hacia el sol (ahorra CPU!) */
+                        int f6 = hface % 6;
+                        float ndotl = NRM_X[f6] * SUN_X + NRM_Y[f6] * SUN_Y + NRM_Z[f6] * SUN_Z;
+                        if (ndotl > 0.05f && hdist < 46.0f) {
+                            float sox = hit_x + NRM_X[f6] * 0.06f;
+                            float soy = hit_y + NRM_Y[f6] * 0.06f;
+                            float soz = hit_z + NRM_Z[f6] * 0.06f;
+                            if (world_raycast_shadow(w, sox, soy, soz, SUN_X, SUN_Y, SUN_Z, 18)) {
+                                shade *= 0.64f; /* Sombra solar suave! */
+                            }
+                        }
                     }
                 }
 
-                float shade = FACE_SHADE[hface % 6];
-                /* Subtle ambient occlusion on lower crevices */
-                if (hy > 0 && hy < WORLD_Y - 1 && !st->is_space) {
-                    if (hface != 3 && w->voxels[vox_idx(hx, hy + 1, hz)] != 0) shade *= 0.92f;
-                }
-                /* Highlight targeted cake voxel gently */
+                /* Resalte suave del bloque apuntado por la mira */
                 if (job->highlight_target && abs(hx - job->tx) <= 1 && abs(hy - job->ty) <= 1 && abs(hz - job->tz) <= 1) {
-                    shade *= 1.16f;
+                    shade *= 1.14f;
                 }
 
                 uint32_t lit = scale_rgb(base_rgb, shade);
 
-                /* Atmospheric fog blend (very gentle in space) */
-                float fog_start = st->is_space ? 64.0f : 38.0f;
+                /* Niebla atmosferica a la distancia */
+                float fog_start = st->is_space ? 64.0f : 40.0f;
                 if (hdist > fog_start) {
                     float ft = (hdist - fog_start) / (max_dist - fog_start);
-                    lit = lerp_rgb(lit, sky_col, ft * (st->is_space ? 0.55f : 0.80f));
+                    lit = lerp_rgb(lit, sky_col, ft * (st->is_space ? 0.55f : 0.78f));
                 }
                 row[px] = lit;
             } else {
@@ -183,7 +428,7 @@ static void *worker_main(void *arg) {
         RenderJob job = g_cur_job;
         pthread_mutex_unlock(&g_mutex);
 
-        int band = RENDER_H / (MAX_WORKERS + 1);
+        int band = job.rh / (MAX_WORKERS + 1);
         int y0 = tid * band;
         int y1 = (tid + 1) * band;
         render_scanlines(&job, y0, y1);
@@ -223,8 +468,14 @@ void renderer_shutdown(void) {
     g_pool_init = false;
 }
 
-/* Render 3D scene from arbitrary camera into g->render_buf and upscale 2x into g->ui_buf */
+/* Renderiza la escena 3D a 180p, 240p o 360p y escala rapido al lienzo 360x360 */
 static void render_3d_scene(Game *g, float cx, float cy, float cz, float yaw, float pitch, bool show_target) {
+    static const int RES_TABLE[3] = { 180, 240, 360 };
+    int q = g->gfx_quality;
+    if (q < 0) q = 0; else if (q > 2) q = 2;
+    /* En el espacio (Etapa 4) mantenemos 180p super fluido si esta en default para no mover lo probado */
+    int res = (STAGES[g->save.stage].is_space && q == 1) ? 180 : RES_TABLE[q];
+
     float cosy = cosf(yaw), siny = sinf(yaw);
     float cosp = cosf(pitch), sinp = sinf(pitch);
 
@@ -242,8 +493,11 @@ static void render_3d_scene(Game *g, float cx, float cy, float cz, float yaw, fl
     g_cur_job.up_y = cosp;
     g_cur_job.up_z = -siny * sinp;
     g_cur_job.out_buf = g->render_buf;
+    g_cur_job.rw = res;
+    g_cur_job.rh = res;
     g_cur_job.stage = g->save.stage;
     g_cur_job.anim_time = g->state_timer;
+    g_cur_job.use_shadows = g->gfx_shadows;
     g_cur_job.highlight_target = show_target && g->has_target;
     g_cur_job.tx = g->target_x;
     g_cur_job.ty = g->target_y;
@@ -256,9 +510,8 @@ static void render_3d_scene(Game *g, float cx, float cy, float cz, float yaw, fl
         pthread_cond_broadcast(&g_cond_start);
         pthread_mutex_unlock(&g_mutex);
 
-        /* Main thread renders the last band */
-        int band = RENDER_H / (MAX_WORKERS + 1);
-        render_scanlines(&g_cur_job, MAX_WORKERS * band, RENDER_H);
+        int band = res / (MAX_WORKERS + 1);
+        render_scanlines(&g_cur_job, MAX_WORKERS * band, res);
 
         pthread_mutex_lock(&g_mutex);
         while (g_workers_done < MAX_WORKERS) {
@@ -266,25 +519,37 @@ static void render_3d_scene(Game *g, float cx, float cy, float cz, float yaw, fl
         }
         pthread_mutex_unlock(&g_mutex);
     } else {
-        render_scanlines(&g_cur_job, 0, RENDER_H);
+        render_scanlines(&g_cur_job, 0, res);
     }
 
-    /* Fast exact 2x nearest upscale from 180x180 -> 360x360 */
-    for (int y = 0; y < RENDER_H; y++) {
-        const uint32_t *src = g->render_buf + y * RENDER_W;
-        uint32_t *dst0 = g->ui_buf + (y * 2) * SCREEN_W;
-        uint32_t *dst1 = dst0 + SCREEN_W;
-        for (int x = 0; x < RENDER_W; x++) {
-            uint32_t c = src[x];
-            dst0[x * 2]     = c;
-            dst0[x * 2 + 1] = c;
-            dst1[x * 2]     = c;
-            dst1[x * 2 + 1] = c;
+    /* Escalado rapido al framebuffer UI 360x360 */
+    if (res == SCREEN_W) {
+        memcpy(g->ui_buf, g->render_buf, SCREEN_W * SCREEN_H * sizeof(uint32_t));
+    } else if (res == 180) {
+        for (int y = 0; y < 180; y++) {
+            const uint32_t *src = g->render_buf + y * 180;
+            uint32_t *dst0 = g->ui_buf + (y * 2) * SCREEN_W;
+            uint32_t *dst1 = dst0 + SCREEN_W;
+            for (int x = 0; x < 180; x++) {
+                uint32_t c = src[x];
+                dst0[x * 2] = c; dst0[x * 2 + 1] = c;
+                dst1[x * 2] = c; dst1[x * 2 + 1] = c;
+            }
+        }
+    } else {
+        /* 240 -> 360 (escala exacta 3:2 con mapeo entero sin divisiones lentas) */
+        for (int y = 0; y < SCREEN_H; y++) {
+            int sy = (y * 2) / 3;
+            const uint32_t *src = g->render_buf + sy * 240;
+            uint32_t *dst = g->ui_buf + y * SCREEN_W;
+            for (int x = 0; x < SCREEN_W; x++) {
+                dst[x] = src[(x * 2) / 3];
+            }
         }
     }
 }
 
-/* Project 3D world point to 360x360 screen coordinates for crumbs & UFO */
+/* Proyecta un punto 3D a pantalla 360x360 (para migas volando y el OVNI) */
 static bool project_point(const RenderJob *job, float wx, float wy, float wz, int *sx, int *sy, float *depth) {
     float rx = wx - job->cam_x;
     float ry = wy - job->cam_y;
@@ -300,7 +565,6 @@ static bool project_point(const RenderJob *job, float wx, float wy, float wz, in
     return true;
 }
 
-/* Draw hovering Alien UFO watching the player eat the planet! */
 static void draw_sky_ufo(Game *g) {
     float t = g->state_timer;
     float ux = 32.0f + cosf(t * 0.45f) * 18.0f;
@@ -314,21 +578,17 @@ static void draw_sky_ufo(Game *g) {
     if (rad > 36) rad = 36;
     if (sx < -40 || sx > SCREEN_W + 40 || sy < -40 || sy > SCREEN_H + 40) return;
 
-    /* Tractor beam shimmer */
     draw_rect_alpha(g->ui_buf, SCREEN_W, SCREEN_H, sx - rad / 2, sy + 2, rad, rad * 2, 0x55FF99, 55);
-    /* Saucer dome */
     draw_circle(g->ui_buf, SCREEN_W, SCREEN_H, sx, sy - rad / 4, rad / 2, 0x88FFBB);
-    /* Metallic saucer disc */
     draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, sx - rad, sy - 3, rad * 2, 7, 0x99AACC);
     draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, sx - rad + 2, sy - 1, rad * 2 - 4, 3, 0xDDE6F5);
-    /* Blinking rim lights */
     for (int i = -2; i <= 2; i++) {
         uint32_t lc = (((int)(t * 6.0f) + i) & 1) ? 0xFF4488 : 0xFFEE44;
         draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, sx + i * (rad / 3) - 1, sy, 3, 3, lc);
     }
 }
 
-/* Draw first-person pixel-art utensil in bottom-right hand! */
+/* Utensilio en primera persona con brillo metalico y contorno de sombra */
 static void draw_utensil_viewmodel(Game *g) {
     const UtensilDef *u = &UTENSILS[g->save.equipped_utensil];
     float bob_x = cosf(g->bob_phase) * 5.0f;
@@ -338,62 +598,71 @@ static void draw_utensil_viewmodel(Game *g) {
     int bx = 278 + (int)(bob_x - swing * 64.0f);
     int by = 290 + (int)(bob_y - swing * 48.0f);
 
-    uint32_t main_c = u->color_main;
-    uint32_t acc_c  = u->color_accent;
-    uint32_t dark_c = scale_rgb(main_c, 0.55f);
+    uint32_t main_c  = u->color_main;
+    uint32_t acc_c   = u->color_accent;
+    uint32_t dark_c  = scale_rgb(main_c, 0.50f);
+    uint32_t shine_c = add_rgb(main_c, 42, 42, 48);
 
-    /* Handle angled diagonally from bottom-right */
+    /* Mango diagonal: 1) borde oscuro, 2) cuerpo metalico con brillo */
     for (int i = 0; i < 66; i++) {
-        int hx = bx + i;
-        int hy = by + i;
-        draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, hx - 5, hy - 5, 11, 11, acc_c);
-        draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, hx - 3, hy - 3, 7, 7, main_c);
+        draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, bx + i - 6, by + i - 6, 13, 13, 0x1A1E2E);
+    }
+    for (int i = 0; i < 66; i++) {
+        draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, bx + i - 5, by + i - 5, 11, 11, acc_c);
+        draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, bx + i - 3, by + i - 3, 7, 7, main_c);
+        draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, bx + i - 3, by + i - 3, 2, 2, shine_c);
     }
 
-    /* Tool head based on BiteShape */
     switch (u->shape) {
-        case SHAPE_SPHERE: /* Fork tines or Melon Baller */
+        case SHAPE_SPHERE: /* Tenedor con brillo metalico */
+            draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, bx - 17, by - 17, 24, 24, 0x1A1E2E);
             draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, bx - 16, by - 16, 22, 22, dark_c);
             draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, bx - 14, by - 14, 18, 18, main_c);
-            /* 3 tines pointing up-left */
             for (int t = -1; t <= 1; t++) {
-                int ox = t * 8;
-                int oy = -t * 8;
+                int ox = t * 8, oy = -t * 8;
+                for (int k = 0; k < 26; k++) {
+                    draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, bx - 11 + ox - k, by - 11 + oy - k, 7, 7, dark_c);
+                }
                 for (int k = 0; k < 26; k++) {
                     draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, bx - 10 + ox - k, by - 10 + oy - k, 5, 5, main_c);
+                    draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, bx - 10 + ox - k, by - 10 + oy - k, 2, 2, shine_c);
                 }
             }
             break;
 
-        case SHAPE_RIBBON: /* Butter Knife / Spatula / Bakery Paddle */
+        case SHAPE_RIBBON: /* Cuchillo / Espatula */
             for (int k = 0; k < 44; k++) {
                 draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, bx - 6 - k, by - 6 - k, 16, 10, dark_c);
                 draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, bx - 4 - k, by - 5 - k, 13, 7, main_c);
+                draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, bx - 4 - k, by - 5 - k, 12, 2, shine_c);
             }
             break;
 
-        case SHAPE_OVAL: /* Tablespoon / Ladle / Giant Ice Scoop */
-            draw_circle(g->ui_buf, SCREEN_W, SCREEN_H, bx - 22, by - 22, 22, dark_c);
+        case SHAPE_OVAL: /* Cuchara / Cucharon */
+            draw_circle(g->ui_buf, SCREEN_W, SCREEN_H, bx - 22, by - 22, 23, 0x1A1E2E);
+            draw_circle(g->ui_buf, SCREEN_W, SCREEN_H, bx - 22, by - 22, 21, dark_c);
             draw_circle(g->ui_buf, SCREEN_W, SCREEN_H, bx - 22, by - 22, 18, main_c);
-            draw_circle(g->ui_buf, SCREEN_W, SCREEN_H, bx - 25, by - 25, 11, scale_rgb(main_c, 0.80f));
+            draw_circle(g->ui_buf, SCREEN_W, SCREEN_H, bx - 25, by - 25, 11, scale_rgb(main_c, 0.78f));
+            draw_circle(g->ui_buf, SCREEN_W, SCREEN_H, bx - 16, by - 28, 4, shine_c);
             break;
 
-        case SHAPE_WEDGE: /* Cake Server / Pie Cutter / Tectonic Trowel */
+        case SHAPE_WEDGE: /* Pala de pastel */
             for (int k = 0; k < 40; k++) {
                 int w = 4 + (40 - k) / 2;
                 draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, bx - k - w/2, by - k - 6, w, 12, main_c);
+                draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, bx - k - w/2, by - k - 6, w, 2, shine_c);
                 draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, bx - k - w/2, by - k + 4, w, 3, acc_c);
             }
             break;
 
-        case SHAPE_DOUBLE: /* Serving Tongs */
+        case SHAPE_DOUBLE: /* Pinzas */
             for (int k = 0; k < 38; k++) {
                 draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, bx - k - 12, by - k + 4, 8, 8, main_c);
                 draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, bx - k + 4,  by - k - 12, 8, 8, main_c);
             }
             break;
 
-        case SHAPE_COLOSSAL: /* Orbital Spoon / Golden Fork! */
+        case SHAPE_COLOSSAL: /* Cuchara Orbital / Tenedor Dorado */
             draw_circle(g->ui_buf, SCREEN_W, SCREEN_H, bx - 20, by - 20, 24, acc_c);
             draw_circle(g->ui_buf, SCREEN_W, SCREEN_H, bx - 20, by - 20, 19, main_c);
             for (int t = -2; t <= 2; t++) {
@@ -401,7 +670,6 @@ static void draw_utensil_viewmodel(Game *g) {
                     draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, bx - 16 + t*7 - k, by - 16 - t*7 - k, 5, 5, main_c);
                 }
             }
-            /* Golden sparkles! */
             if (((int)(g->state_timer * 10.0f)) & 1) {
                 draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, bx - 44, by - 46, 5, 5, 0xFFFFFF);
                 draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, bx - 12, by - 50, 4, 4, 0xFFFF99);
@@ -409,7 +677,7 @@ static void draw_utensil_viewmodel(Game *g) {
             break;
     }
 
-    /* Cake crumb stuck on tip right after a bite! */
+    /* Trozo de pastel con betun pegado a la punta tras morder */
     if (g->swing_anim > 0.15f && g->target_flavor >= 1 && g->target_flavor <= NUM_FLAVORS) {
         const FlavorDef *f = &FLAVORS[g->target_flavor - 1];
         draw_circle(g->ui_buf, SCREEN_W, SCREEN_H, bx - 30, by - 30, 8, f->sponge_rgb);
@@ -417,9 +685,8 @@ static void draw_utensil_viewmodel(Game *g) {
     }
 }
 
-/* ---------------- HUD & Overlay Menus ---------------- */
+/* ---------------- HUD y Menus ---------------- */
 static void draw_hud(Game *g) {
-    /* Draw projected 3D cake crumbs */
     for (int i = 0; i < MAX_PARTICLES; i++) {
         const CrumbParticle *p = &g->particles[i];
         if (p->life <= 0.0f) continue;
@@ -432,10 +699,8 @@ static void draw_hud(Game *g) {
         }
     }
 
-    /* First-person utensil */
     draw_utensil_viewmodel(g);
 
-    /* Floating +CAL popups */
     for (int i = 0; i < MAX_POPUPS; i++) {
         if (g->popups[i].timer > 0.0f) {
             draw_text_centered(g->ui_buf, SCREEN_W, SCREEN_H, (int)g->popups[i].x, (int)g->popups[i].y,
@@ -443,7 +708,6 @@ static void draw_hud(Game *g) {
         }
     }
 
-    /* Center Crosshair & Targeting Ring (just like original Eat the Earth!) */
     int cx = SCREEN_W / 2, cy = SCREEN_H / 2;
     draw_circle(g->ui_buf, SCREEN_W, SCREEN_H, cx, cy, 2, 0xFFFFFF);
     if (g->has_target && g->target_flavor >= 1 && g->target_flavor <= NUM_FLAVORS) {
@@ -451,7 +715,6 @@ static void draw_hud(Game *g) {
         int ring_r = 11 + (int)(sinf(g->state_timer * 8.0f) * 1.5f);
         draw_circle_outline(g->ui_buf, SCREEN_W, SCREEN_H, cx, cy, ring_r, 0xFFEE55);
         draw_circle_outline(g->ui_buf, SCREEN_W, SCREEN_H, cx, cy, ring_r + 1, f->cream_rgb);
-        /* Show flavor badge under crosshair */
         char tag[48];
         snprintf(tag, sizeof(tag), "%s%s", f->name, g->save.flavor_found[g->target_flavor - 1] ? "" : " [NEW!]");
         int tw = text_width(tag, 1) + 10;
@@ -460,7 +723,6 @@ static void draw_hud(Game *g) {
                            g->save.flavor_found[g->target_flavor - 1] ? 0xFFF2CC : 0xFF88DD, 1);
     }
 
-    /* Top HUD Bar */
     draw_rect_alpha(g->ui_buf, SCREEN_W, SCREEN_H, 6, 6, SCREEN_W - 12, 42, 0x121526, 200);
     draw_rect_outline(g->ui_buf, SCREEN_W, SCREEN_H, 6, 6, SCREEN_W - 12, 42, 0xFFCC44);
 
@@ -469,7 +731,6 @@ static void draw_hud(Game *g) {
     snprintf(hud_line, sizeof(hud_line), "CAL: %s", cal_str);
     draw_text_shadow(g->ui_buf, SCREEN_W, SCREEN_H, 14, 12, hud_line, 0xFFE466, 2);
 
-    /* Stage & scale on right side of top bar */
     const StageDef *st = &STAGES[g->save.stage];
     draw_text_shadow(g->ui_buf, SCREEN_W, SCREEN_H, 212, 11, st->name, 0x88EEFF, 1);
     float eaten_pct = g->world.initial_solid_voxels > 0 ?
@@ -478,7 +739,6 @@ static void draw_hud(Game *g) {
     snprintf(pct_str, sizeof(pct_str), "EATEN: %.1f%%", eaten_pct);
     draw_text_shadow(g->ui_buf, SCREEN_W, SCREEN_H, 212, 22, pct_str, 0xFF99CC, 1);
 
-    /* Next milestone progress bar (next utensil or next stage) */
     double next_goal = 0.0;
     const char *next_label = "EAT PLANET EARTH!";
     for (int i = 0; i < NUM_UTENSILS; i++) {
@@ -504,7 +764,6 @@ static void draw_hud(Game *g) {
     }
     draw_text(g->ui_buf, SCREEN_W, SCREEN_H, bar_x + 4, bar_y + 2, goal_txt, 0xFFFFFF, 1);
 
-    /* Toast banner (new utensil / flavor / stage!) */
     if (g->toast_timer > 0.0f) {
         draw_rect_alpha(g->ui_buf, SCREEN_W, SCREEN_H, 40, 56, SCREEN_W - 80, 34, 0x1A1028, 225);
         draw_rect_outline(g->ui_buf, SCREEN_W, SCREEN_H, 40, 56, SCREEN_W - 80, 34, g->toast_color);
@@ -516,7 +775,6 @@ static void draw_hud(Game *g) {
         draw_text_centered(g->ui_buf, SCREEN_W, SCREEN_H, SCREEN_W / 2, 60, g->alien_msg, 0xAAFFCC, 1);
     }
 
-    /* Bottom Controls & Status Strip */
     draw_rect_alpha(g->ui_buf, SCREEN_W, SCREEN_H, 6, SCREEN_H - 34, SCREEN_W - 12, 28, 0x121526, 205);
     draw_rect_outline(g->ui_buf, SCREEN_W, SCREEN_H, 6, SCREEN_H - 34, SCREEN_W - 12, 28, 0x4A5880);
 
@@ -539,7 +797,6 @@ static void draw_hud(Game *g) {
 }
 
 static void draw_title_screen(Game *g) {
-    /* Live spinning 3D Cake Planet Earth preview! */
     float a = g->state_timer * 0.45f;
     float cx = 32.0f + cosf(a) * 44.0f;
     float cz = 32.0f + sinf(a) * 44.0f;
@@ -547,25 +804,20 @@ static void draw_title_screen(Game *g) {
     float yaw = atan2f(32.0f - cz, 32.0f - cx);
     float pitch = atan2f(32.0f - cy, 44.0f);
 
-    /* Ensure title shows the orbital planet cake */
-    int saved_stage = g->save.stage;
-    if (saved_stage != 4) {
+    if (g->save.stage != 4) {
         g->save.stage = 4;
         world_generate(&g->world, 4);
-        /* Carve one iconic slice out of Earth on title screen to reveal cake layers! */
         uint8_t dummy_f; double dummy_c;
         world_carve(g, 48, 36, 44, 11.0f, SHAPE_WEDGE, &dummy_f, &dummy_c);
     }
     render_3d_scene(g, cx, cy, cz, yaw, pitch, false);
 
-    /* Banner */
     draw_rect_alpha(g->ui_buf, SCREEN_W, SCREEN_H, 24, 24, SCREEN_W - 48, 72, 0x180C24, 210);
     draw_rect_outline(g->ui_buf, SCREEN_W, SCREEN_H, 24, 24, SCREEN_W - 48, 72, 0xFF88CC);
     draw_text_centered(g->ui_buf, SCREEN_W, SCREEN_H, SCREEN_W / 2, 34, "EAT THE EARTH", 0xFFE455, 3);
-    draw_text_centered(g->ui_buf, SCREEN_W, SCREEN_H, SCREEN_W / 2, 64, "CAKE PLANET - R36 ULTRA EDITION", 0xFF99DD, 1);
-    draw_text_centered(g->ui_buf, SCREEN_W, SCREEN_H, SCREEN_W / 2, 78, "NATIVE C/SDL2 3D VOXEL ENGINE", 0x88EEFF, 1);
+    draw_text_centered(g->ui_buf, SCREEN_W, SCREEN_H, SCREEN_W / 2, 64, "CAKE PLANET V2 - R36 ULTRA", 0xFF99DD, 1);
+    draw_text_centered(g->ui_buf, SCREEN_W, SCREEN_H, SCREEN_W / 2, 78, "NATIVE C/SDL2 HD VOXEL ENGINE", 0x88EEFF, 1);
 
-    /* Menu Box */
     const char *items[3] = { "NEW BIRTHDAY RUN", "CONTINUE SAVED EARTH", "QUIT" };
     draw_rect_alpha(g->ui_buf, SCREEN_W, SCREEN_H, 58, 224, SCREEN_W - 116, 86, 0x121528, 225);
     draw_rect_outline(g->ui_buf, SCREEN_W, SCREEN_H, 58, 224, SCREEN_W - 116, 86, 0xFFCC44);
@@ -577,45 +829,35 @@ static void draw_title_screen(Game *g) {
         draw_text_centered(g->ui_buf, SCREEN_W, SCREEN_H, SCREEN_W / 2, y, items[i],
                            g->menu_cursor == i ? 0xFFFFFF : 0xCCD4E8, 1);
     }
-
     draw_text_centered(g->ui_buf, SCREEN_W, SCREEN_H, SCREEN_W / 2, 330, "D-PAD/STICK: MOVE  A: SELECT", 0xFFEEAA, 1);
 }
 
 static void draw_intro_screen(Game *g) {
-    /* Space/party sky gradient */
     for (int y = 0; y < SCREEN_H; y++) {
         uint32_t col = lerp_rgb(0x160B2E, 0x351854, (float)y / (float)SCREEN_H);
         draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, 0, y, SCREEN_W, 1, col);
     }
-
-    /* Draw comic illustration for current intro panel */
     int cx = SCREEN_W / 2;
     if (g->intro_step == 0) {
-        /* Birthday cake on table! */
         draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, 80, 175, 200, 14, 0x8F5A2B);
         draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, 125, 125, 110, 50, 0xFFF2CC);
         draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, 125, 125, 110, 16, 0xFF77BB);
         draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, 125, 148, 110, 8, 0xFF4488);
-        /* Candles */
         for (int i = -1; i <= 1; i++) {
             draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, cx + i*26 - 3, 102, 6, 23, 0x66CCFF);
             draw_circle(g->ui_buf, SCREEN_W, SCREEN_H, cx + i*26, 96, 5, 0xFFEE33);
         }
         draw_text_centered(g->ui_buf, SCREEN_W, SCREEN_H, cx, 36, "SYCAMORE LANE - YOUR BIRTHDAY!", 0xFFEE66, 1);
     } else if (g->intro_step == 1) {
-        /* Alien UFO zapping Earth into Cake! */
         draw_circle(g->ui_buf, SCREEN_W, SCREEN_H, cx, 78, 22, 0x88FFAA);
         draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, cx - 50, 74, 100, 14, 0x99AACC);
-        /* Tractor beam */
         draw_rect_alpha(g->ui_buf, SCREEN_W, SCREEN_H, cx - 28, 88, 56, 110, 0xFF66CC, 130);
-        /* Earth turning into layered cake */
         draw_circle(g->ui_buf, SCREEN_W, SCREEN_H, cx, 178, 42, 0x1E6BB8);
         draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, cx - 32, 164, 64, 10, 0xFF88AA);
         draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, cx - 28, 174, 56, 10, 0xFFF2CC);
         draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, cx - 24, 184, 48, 10, 0xA81828);
         draw_text_centered(g->ui_buf, SCREEN_W, SCREEN_H, cx, 24, "ZAP!! EVERYTHING IS CAKE!", 0xFF77CC, 2);
     } else {
-        /* Two goofy aliens Zorp & Blip */
         draw_circle(g->ui_buf, SCREEN_W, SCREEN_H, cx - 45, 135, 32, 0x55DD77);
         draw_circle(g->ui_buf, SCREEN_W, SCREEN_H, cx - 56, 130, 8, 0x111111);
         draw_circle(g->ui_buf, SCREEN_W, SCREEN_H, cx - 34, 130, 8, 0x111111);
@@ -625,7 +867,6 @@ static void draw_intro_screen(Game *g) {
         draw_text_centered(g->ui_buf, SCREEN_W, SCREEN_H, cx, 32, "ZORP & BLIP'S ONE RULE:", 0x66FF99, 2);
     }
 
-    /* Dialogue panel */
     draw_rect_alpha(g->ui_buf, SCREEN_W, SCREEN_H, 16, 224, SCREEN_W - 32, 108, 0x0F1224, 235);
     draw_rect_outline(g->ui_buf, SCREEN_W, SCREEN_H, 16, 224, SCREEN_W - 32, 108, 0xFFCC44);
     if (g->intro_step == 0) {
@@ -667,7 +908,6 @@ static void draw_upgrades_menu(Game *g) {
         draw_text(g->ui_buf, SCREEN_W, SCREEN_H, 32, y + 6, row, sel ? 0xFFFFFF : 0xCCD8EE, 1);
         draw_text(g->ui_buf, SCREEN_W, SCREEN_H, 32, y + 19, UPGRADE_DESCS[i], 0x88CCFF, 1);
 
-        /* Level pips */
         for (int lv = 0; lv < 10; lv++) {
             uint32_t pc = (lv < g->save.upgrade_level[i]) ? 0x66EE88 : 0x2E354E;
             draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, 32 + lv * 14, y + 31, 11, 6, pc);
@@ -693,8 +933,6 @@ static void draw_utensils_menu(Game *g) {
         draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, 24, y, SCREEN_W - 48, 28, sel ? 0x2D2A4A : 0x181B30);
         draw_rect_outline(g->ui_buf, SCREEN_W, SCREEN_H, 24, y, SCREEN_W - 48, 28,
                           eqp ? 0x66EE88 : (sel ? 0xFFCC44 : 0x333B55));
-
-        /* Color swatch */
         draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, 30, y + 5, 16, 18, unl ? UTENSILS[i].color_main : 0x333344);
 
         char line1[48];
@@ -735,8 +973,6 @@ static void draw_flavors_menu(Game *g) {
         draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, 24, y, SCREEN_W - 48, 27, sel ? 0x341E3E : 0x181B30);
         draw_rect_outline(g->ui_buf, SCREEN_W, SCREEN_H, 24, y, SCREEN_W - 48, 27,
                           sel ? 0xFF88CC : (found ? 0x554466 : 0x2B3048));
-
-        /* Cake slice swatch: sponge + cream stripe! */
         draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, 30, y + 4, 18, 19, found ? FLAVORS[i].sponge_rgb : 0x2A2D3E);
         draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, 30, y + 11, 18, 5, found ? FLAVORS[i].cream_rgb : 0x3A3D52);
 
@@ -749,25 +985,27 @@ static void draw_flavors_menu(Game *g) {
 }
 
 static void draw_pause_menu(Game *g) {
+    static const char *Q_NAMES[3] = { "180P FAST", "240P HD", "360P ULTRA" };
     draw_menu_backdrop(g, "PAUSED", 0x88EEFF);
-    char items[6][48];
+    char items[7][48];
     snprintf(items[0], sizeof(items[0]), "RESUME EATING");
     snprintf(items[1], sizeof(items[1]), "STAGE: %s (%d/%d)",
              STAGES[g->save.stage].name, g->save.stage + 1, g->save.max_stage_unlocked + 1);
     snprintf(items[2], sizeof(items[2]), "GROWTH SPEED: %dX", g->save.speed_mult);
-    snprintf(items[3], sizeof(items[3]), "FPS COUNTER: %s", g->show_fps ? "ON" : "OFF");
-    snprintf(items[4], sizeof(items[4]), "SAVE PROGRESS");
-    snprintf(items[5], sizeof(items[5]), "SAVE & QUIT");
+    snprintf(items[3], sizeof(items[3]), "3D QUALITY: %s", Q_NAMES[g->gfx_quality % 3]);
+    snprintf(items[4], sizeof(items[4]), "SHADOWS + AO: %s", g->gfx_shadows ? "ON" : "OFF");
+    snprintf(items[5], sizeof(items[5]), "FPS COUNTER: %s", g->show_fps ? "ON" : "OFF");
+    snprintf(items[6], sizeof(items[6]), "SAVE & QUIT");
 
-    for (int i = 0; i < 6; i++) {
-        int y = 76 + i * 36;
+    for (int i = 0; i < 7; i++) {
+        int y = 58 + i * 34;
         bool sel = (g->menu_cursor == i);
-        draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, 36, y, SCREEN_W - 72, 28, sel ? 0x244266 : 0x181D34);
-        draw_rect_outline(g->ui_buf, SCREEN_W, SCREEN_H, 36, y, SCREEN_W - 72, 28, sel ? 0x88EEFF : 0x3A4568);
+        draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, 34, y, SCREEN_W - 68, 28, sel ? 0x244266 : 0x181D34);
+        draw_rect_outline(g->ui_buf, SCREEN_W, SCREEN_H, 34, y, SCREEN_W - 68, 28, sel ? 0x88EEFF : 0x3A4568);
         draw_text_centered(g->ui_buf, SCREEN_W, SCREEN_H, SCREEN_W / 2, y + 10, items[i],
                            sel ? 0xFFFFFF : 0xB8C6E0, 1);
     }
-    draw_text_centered(g->ui_buf, SCREEN_W, SCREEN_H, SCREEN_W / 2, 318, "SELECT+START: INSTANT SAVE & EXIT", 0xFFEE88, 1);
+    draw_text_centered(g->ui_buf, SCREEN_W, SCREEN_H, SCREEN_W / 2, 314, "SELECT+START: INSTANT SAVE & EXIT", 0xFFEE88, 1);
 }
 
 static void draw_stage_transition(Game *g) {
@@ -794,7 +1032,6 @@ static void draw_victory_screen(Game *g) {
     draw_text_centered(g->ui_buf, SCREEN_W, SCREEN_H, cx, 34, "YOU ATE", 0xFFEE55, 3);
     draw_text_centered(g->ui_buf, SCREEN_W, SCREEN_H, cx, 66, "THE ENTIRE EARTH!", 0xFF88CC, 2);
 
-    /* Cosmic Crown */
     draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, cx - 32, 114, 64, 22, 0xFFD844);
     draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, cx - 32, 98, 12, 18, 0xFFD844);
     draw_rect(g->ui_buf, SCREEN_W, SCREEN_H, cx - 6,  92, 12, 24, 0xFFD844);
@@ -830,13 +1067,11 @@ void renderer_draw(Game *g) {
         return;
     }
 
-    /* Render 3D voxel cake world first */
     float bob_y = (g->state == STATE_PLAYING && !STAGES[g->save.stage].is_space) ?
                   sinf(g->bob_phase * 2.0f) * 0.08f : 0.0f;
     render_3d_scene(g, g->save.px, g->save.py + bob_y, g->save.pz,
                     g->save.yaw, g->save.pitch, g->state == STATE_PLAYING);
 
-    /* Hovering Alien UFO in Sycamore Lane & Space */
     if (g->save.stage == 0 || g->save.stage == 4) {
         draw_sky_ufo(g);
     }
