@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<gameList>
+  <game>
+    <path>./Eat the Earth.sh</path>
+    <name>Eat the Earth (Cake Planet)</name>
+    <desc>Two aliens crash your birthday party and turn Earth into layered cake! Carve through your neighbor's Red Velvet Car, skyscrapers, the Pacific Ocean, and finally eat the entire 3D Cake Planet Earth in space. Native C + SDL2 build for R36 Ultra.</desc>
+    <image>./eattheearth/screenshot.png</image>
+    <developer>Native C/SDL2 Edition</developer>
+    <genre>Simulation / Arcade</genre>
+  </game>
+</gameList>

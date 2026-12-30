@@ -1,0 +1,21 @@
+{
+  "version": 3,
+  "name": "eattheearth.zip",
+  "items": [
+    "Eat the Earth.sh",
+    "eattheearth/"
+  ],
+  "items_opt": null,
+  "attr": {
+    "title": "Eat the Earth (Cake Planet)",
+    "porter": "Native C/SDL2 Edition",
+    "desc": "Two aliens turned Earth into layered cake! Start with a dessert fork on Sycamore Lane, eat your neighbor's red velvet car, unlock 15 utensils and 20 flavors, and grow until you eat the entire 3D planet Earth in space.",
+    "inst": "Ready to run! Copy Eat the Earth.sh and the eattheearth/ folder into your console's ports/ directory.",
+    "genres": ["simulation", "arcade"],
+    "image": "screenshot.png",
+    "rtr": true,
+    "runtime": null,
+    "reqs": ["!lowres"],
+    "arch": ["aarch64"]
+  }
+}
