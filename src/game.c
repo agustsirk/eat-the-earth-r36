@@ -32,9 +32,9 @@ const FlavorDef FLAVORS[NUM_FLAVORS] = {
 };
 
 const UtensilDef UTENSILS[NUM_UTENSILS] = {
-    {"DESSERT FORK",   "TINY STARTER FORK",       0.0,       1.35f, 9.0f,  0.22f, 1.0f,  SHAPE_SPHERE,   0xD8DDE6, 0x8B95A8},
-    {"BUTTER KNIFE",   "WIDE FLAT CAKE SKIM",     0.0,       1.55f, 9.5f,  0.25f, 1.15f, SHAPE_RIBBON,   0xE2E6EE, 0xC9955A},
-    {"TABLESPOON",     "FAST OVAL SCOOP",         2.5e4,     1.95f, 11.0f, 0.16f, 1.5f,  SHAPE_OVAL,     0xE8EEF5, 0x99AACC},
+    {"DESSERT FORK",   "TINY STARTER FORK",       0.0,       1.10f, 9.0f,  0.28f, 1.0f,  SHAPE_SPHERE,   0xD8DDE6, 0x8B95A8},
+    {"BUTTER KNIFE",   "WIDE FLAT CAKE SKIM",     0.0,       1.28f, 9.5f,  0.31f, 1.15f, SHAPE_RIBBON,   0xE2E6EE, 0xC9955A},
+    {"TABLESPOON",     "FAST OVAL SCOOP",         2.5e4,     1.65f, 11.0f, 0.22f, 1.5f,  SHAPE_OVAL,     0xE8EEF5, 0x99AACC},
     {"CAKE SERVER",    "DEEP WEDGE SLICER",       1.25e5,    2.25f, 12.5f, 0.19f, 2.0f,  SHAPE_WEDGE,    0xF0E6C8, 0xC89D48},
     {"CARVING FORK",   "LONG REACH TINES",        2.0e6,     2.55f, 16.0f, 0.17f, 2.6f,  SHAPE_SPHERE,   0xC8D4E0, 0x7A4828},
     {"SERVING TONGS",  "TWIN CRUNCH GRAB",        6.0e6,     2.85f, 15.0f, 0.15f, 3.3f,  SHAPE_DOUBLE,   0xDCE3EB, 0xE05555},
@@ -51,10 +51,10 @@ const UtensilDef UTENSILS[NUM_UTENSILS] = {
 
 const StageDef STAGES[NUM_STAGES] = {
     {"SYCAMORE LANE", "NEIGHBORHOOD CAKE",   "1.7M STREET",    0.0,     12.0,     0x5CA8F5, 0xCBE8FF, false, 17.5f, 11.2f, 20.5f,  0.52f, -0.10f},
-    {"SWEETVILLE",    "DOWNTOWN DELIGHT",    "25M CITY",       1.25e5,  1.2e3,    0x4C8CE8, 0xFFD8B8, false, 16.0f, 10.0f, 31.0f,  0.15f,  0.08f},
-    {"PACIFIC COAST", "OCEAN & VOLCANO",     "4KM REGION",     2.0e7,   2.4e5,    0x2E74D6, 0x99DCFF, false, 24.0f, 15.0f, 34.0f, -0.25f, -0.10f},
-    {"CONTINENTS",    "HEMISPHERE CRUST",    "600KM ORBIT",    1.2e10,  9.0e7,    0x1B3678, 0x6EA8E8, false, 32.0f, 22.0f, 32.0f,  0.40f, -0.25f},
-    {"PLANET EARTH",  "FINAL COURSE: SPACE", "12,742KM EARTH", 2.0e12,  3.5e10,   0x050818, 0x101838, true,  32.0f, 32.0f,  2.5f,  1.57f,  0.00f}
+    {"SWEETVILLE",    "DOWNTOWN DELIGHT",    "25M CITY",       6.5e5,   1.2e3,    0x4C8CE8, 0xFFD8B8, false, 16.0f, 10.0f, 31.0f,  0.15f,  0.08f},
+    {"PACIFIC COAST", "OCEAN & VOLCANO",     "4KM REGION",     1.2e8,   2.4e5,    0x2E74D6, 0x99DCFF, false, 24.0f, 15.0f, 34.0f, -0.25f, -0.10f},
+    {"CONTINENTS",    "HEMISPHERE CRUST",    "600KM ORBIT",    8.0e10,  9.0e7,    0x1B3678, 0x6EA8E8, false, 32.0f, 22.0f, 32.0f,  0.40f, -0.25f},
+    {"PLANET EARTH",  "FINAL COURSE: SPACE", "12,742KM EARTH", 1.5e13,  3.5e10,   0x050818, 0x101838, true,  32.0f, 32.0f,  2.5f,  1.57f,  0.00f}
 };
 
 const char *UPGRADE_NAMES[NUM_UPGRADES] = {
@@ -206,15 +206,14 @@ static void check_milestones(Game *g) {
         }
     }
 
-    /* Unlock next scale stage */
+    /* Unlock next scale stage (sin forzar salida: el jugador cambia cuando quiera con START) */
     for (int s = g->save.max_stage_unlocked + 1; s < NUM_STAGES; s++) {
         if (g->save.calories >= STAGES[s].unlock_calories) {
             g->save.max_stage_unlocked = s;
             g->save.upgrade_points += 3;
             g->save.total_points_earned += 3;
             g->next_stage_target = s;
-            g->state = STATE_STAGE_TRANSITION;
-            g->state_timer = 0.0f;
+            game_show_toast(g, "NEW WORLD READY!", "PRESS START TO ZOOM OUT", 0x66FF99);
             audio_play_unlock();
             break;
         }

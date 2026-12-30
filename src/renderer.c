@@ -101,12 +101,17 @@ static const float SUN_X =  0.46f;
 static const float SUN_Y =  0.80f;
 static const float SUN_Z =  0.38f;
 
+static inline uint32_t avg2_rgb(uint32_t a, uint32_t b) {
+    return 0xFF000000u | ((((a & 0xFEFEFEu) + (b & 0xFEFEFEu)) >> 1) & 0xFFFFFFu);
+}
+
 /*
  * Calcula la textura procedural sub-voxel usando las coordenadas locales (u, v)
- * de la cara golpeada por el rayo (0.0 .. 1.0).
+ * de la cara golpeada por el rayo (0.0 .. 1.0) y el vector de vista para brillo solar.
  */
 static uint32_t sample_surface_color(int fi, bool is_crust, int hx, int hy, int hz,
-                                     int hface, float u, float v, float anim_time) {
+                                     int hface, float u, float v, float anim_time,
+                                     float rdx, float rdy, float rdz) {
     /* Coordenada discreta 4x4 dentro de cada bloque para detalle pixel-art nitido */
     int tu = (int)(u * 4.0f); if (tu < 0) tu = 0; else if (tu > 3) tu = 3;
     int tv = (int)(v * 4.0f); if (tv < 0) tv = 0; else if (tv > 3) tv = 3;
@@ -114,12 +119,9 @@ static uint32_t sample_surface_color(int fi, bool is_crust, int hx, int hy, int 
 
     if (!is_crust) {
         /* === INTERIOR EXCAVADO: PASTEL CON CAPAS DE BETUN Y BIZCOCHO POROSO === */
-        /* Onda suave en la linea del betun para que parezca crema untada real */
         float wave = sinf((u + (float)((hx + hz) & 3)) * 6.28318f) * 0.10f;
         float ly = v + wave;
 
-        /* En caras laterales, dibujamos una franja gruesa de betun cremoso en el centro
-           y bizcocho esponjoso arriba/abajo! En caras horizontales alternamos capas por Y. */
         bool is_cream;
         if (hface == 2 || hface == 3) {
             is_cream = ((hy & 1) == 0);
@@ -128,28 +130,23 @@ static uint32_t sample_surface_color(int fi, bool is_crust, int hx, int hy, int 
         }
 
         if (fi == 8) {
-            /* Funfetti Birthday: chispas arcoiris en cada bocado! */
             static const uint32_t SPRINKLES[4] = {0xFF4488, 0x33CCFF, 0xFFDD22, 0x44EE66};
             if ((sub_h & 15) == 0) return SPRINKLES[(sub_h >> 4) & 3];
             return is_cream ? FLAVORS[fi].cream_rgb : FLAVORS[fi].sponge_rgb;
         }
         if (fi == 17) {
-            /* Mint Chip: chispas de chocolate oscuro dentro del bizcocho de menta */
             if ((sub_h & 15) == 0) return 0x261610;
             return is_cream ? FLAVORS[fi].cream_rgb : FLAVORS[fi].sponge_rgb;
         }
         if (fi == 19) {
-            /* Molten Lava Ganache: chocolate fundido pulsante */
             float glow = 0.85f + 0.25f * sinf(anim_time * 4.0f + (hx + hy + hz) * 0.5f);
             return scale_rgb(is_cream ? FLAVORS[fi].cream_rgb : FLAVORS[fi].crust_rgb, glow);
         }
 
         if (is_cream) {
-            /* Betun suave con leve sombreado brillante en el borde superior */
             float sheen = (ly > 0.44f && ly < 0.54f) ? 1.05f : 0.96f;
             return scale_rgb(FLAVORS[fi].cream_rgb, sheen);
         } else {
-            /* Bizcocho esponjoso: poros diminutos (migas oscuras y claras) */
             float pore = ((sub_h & 7) == 0) ? 0.78f : (0.92f + ((sub_h & 0x1F) / 31.0f) * 0.16f);
             return scale_rgb(FLAVORS[fi].sponge_rgb, pore);
         }
@@ -157,17 +154,35 @@ static uint32_t sample_surface_color(int fi, bool is_crust, int hx, int hy, int 
 
     /* === SUPERFICIE EXTERIOR: TEXTURAS PROCEDURALES DEL MUNDO === */
     uint32_t base = FLAVORS[fi].crust_rgb;
+    static const float SNX[6] = {-1.0f, 1.0f,  0.0f, 0.0f,  0.0f, 0.0f};
+    static const float SNY[6] = { 0.0f, 0.0f, -1.0f, 1.0f,  0.0f, 0.0f};
+    static const float SNZ[6] = { 0.0f, 0.0f,  0.0f, 0.0f, -1.0f, 1.0f};
 
     switch (fi) {
-        case 0: { /* RED VELVET CAR: pintura roja brillante con reflejo y linea de panel */
-            if (hface == 3) {
-                /* Reflejo suave en el cofre y techo */
-                float gloss = 1.0f + 0.10f * sinf((u + v) * 3.14159f);
-                return scale_rgb(base, gloss);
+        case 0: { /* RED VELVET CAR: pintura roja brillante con destello especular solar */
+            int f6 = hface % 6;
+            float hx_v = SUN_X - rdx, hy_v = SUN_Y - rdy, hz_v = SUN_Z - rdz;
+            float hinv = 1.0f / sqrtf(hx_v*hx_v + hy_v*hy_v + hz_v*hz_v + 1e-5f);
+            float ndoth = (SNX[f6]*hx_v + SNY[f6]*hy_v + SNZ[f6]*hz_v) * hinv;
+            float spec = 0.0f;
+            if (ndoth > 0.0f) {
+                float s2 = ndoth * ndoth;
+                float s4 = s2 * s2;
+                spec = s4 * s4; /* Destello suave estilo barniz automotriz */
             }
-            if (v < 0.08f || v > 0.94f) return scale_rgb(base, 0.84f); /* Junta sutil de puerta/panel */
-            float sheen = (v > 0.65f && v < 0.82f) ? 1.14f : 1.0f;     /* Brillo de pintura automotriz */
-            return scale_rgb(base, sheen);
+            uint32_t col = base;
+            if (hface == 3) {
+                col = scale_rgb(base, 1.0f + 0.09f * sinf((u + v) * 3.14159f));
+            } else if (v < 0.08f || v > 0.94f) {
+                col = scale_rgb(base, 0.84f);
+            } else if (v > 0.65f && v < 0.82f) {
+                col = scale_rgb(base, 1.12f);
+            }
+            if (spec > 0.08f) {
+                int sp = (int)(spec * 95.0f);
+                col = add_rgb(col, sp, sp * 3 / 4, sp * 3 / 4);
+            }
+            return col;
         }
         case 1: { /* CHOCO ROLL (llantas, parrilla y puertas): labrado oscuro elegante */
             float groove = ((tv & 1) == 0) ? 0.84f : 1.04f;
@@ -212,10 +227,19 @@ static uint32_t sample_surface_color(int fi, bool is_crust, int hx, int hy, int 
             if (diag < 0.13f) return 0xDCF4FF; /* Reflejo del cielo en el vidrio */
             return base;
         }
-        case 13: { /* BLUEBERRY JELLY (Oceano Pacifico): olas animadas con brillo solar */
+        case 13: { /* BLUEBERRY JELLY (Oceano Pacifico): olas animadas + destello especular solar */
+            int f6 = hface % 6;
             float wave = sinf((hx + u) * 1.4f + anim_time * 3.0f) * cosf((hz + v) * 1.2f - anim_time * 2.2f);
-            if (wave > 0.72f) return 0x99D8FF; /* Espuma/destello de ola */
-            return scale_rgb(base, 0.90f + wave * 0.14f);
+            uint32_t col = (wave > 0.72f) ? 0x99D8FF : scale_rgb(base, 0.90f + wave * 0.14f);
+            float hx_v = SUN_X - rdx, hy_v = SUN_Y - rdy + wave * 0.15f, hz_v = SUN_Z - rdz;
+            float hinv = 1.0f / sqrtf(hx_v*hx_v + hy_v*hy_v + hz_v*hz_v + 1e-5f);
+            float ndoth = (SNX[f6]*hx_v + SNY[f6]*hy_v + SNZ[f6]*hz_v) * hinv;
+            if (ndoth > 0.75f) {
+                float s = (ndoth - 0.75f) * 4.0f;
+                int sp = (int)(s * s * 110.0f);
+                col = add_rgb(col, sp, sp, sp);
+            }
+            return col;
         }
         default: {
             float grain = 0.92f + ((sub_h & 0x1F) / 31.0f) * 0.16f;
@@ -306,7 +330,20 @@ static void render_scanlines(const RenderJob *job, int y0, int y1) {
                     sky_col = 0xFF000000u | star;
                 }
             } else {
-                /* Sol calido con halo atmosferico en el cielo diurno */
+                /* Sol calido con halo atmosferico + nubes procedurales suaves en cielo diurno */
+                if (dy > 0.06f) {
+                    float inv_dy = 1.0f / (dy + 0.12f);
+                    float cx_c = dx * inv_dy * 1.9f + job->anim_time * 0.05f;
+                    float cz_c = dz * inv_dy * 1.9f - job->anim_time * 0.03f;
+                    float cld = sinf(cx_c) * cosf(cz_c) + 0.5f * sinf(cx_c * 2.1f + cz_c * 1.6f);
+                    if (cld > 0.38f) {
+                        float cm = (cld - 0.38f) * 0.72f;
+                        float horizon_fade = (dy - 0.06f) * 3.5f;
+                        if (horizon_fade > 1.0f) horizon_fade = 1.0f;
+                        if (cm > 0.65f) cm = 0.65f;
+                        sky_col = lerp_rgb(sky_col, 0xFFFBF5, cm * horizon_fade);
+                    }
+                }
                 float sun_dot = dx * SUN_X + dy * SUN_Y + dz * SUN_Z;
                 if (sun_dot > 0.992f) {
                     sky_col = 0xFFFFFCE0u;
@@ -327,6 +364,7 @@ static void render_scanlines(const RenderJob *job, int y0, int y1) {
 
                 uint32_t base_rgb;
                 float shade = FACE_SHADE[hface % 6];
+                bool target_border = false;
 
                 if (st->is_space) {
                     /* Etapa 4 (Planeta Tierra en el espacio): conservamos el shader probado */
@@ -369,21 +407,39 @@ static void render_scanlines(const RenderJob *job, int y0, int y1) {
                         v = hit_y - floorf(hit_y);
                     }
 
-                    base_rgb = sample_surface_color(fi, (flg & 1) != 0, hx, hy, hz, hface, u, v, job->anim_time);
+                    base_rgb = sample_surface_color(fi, (flg & 1) != 0, hx, hy, hz, hface, u, v, job->anim_time, dx, dy, dz);
 
-                    /* Sombras reales + Oclusion Ambiental en esquinas y mordidas! */
+                    /* Contorno nitido en los margenes UV del bloque exacto apuntado */
+                    if (job->highlight_target && hx == job->tx && hy == job->ty && hz == job->tz) {
+                        if (u < 0.06f || u > 0.94f || v < 0.06f || v > 0.94f) {
+                            target_border = true;
+                        }
+                    }
+
+                    /* Sombras reales + Oclusion Ambiental + Luz interior calida dentro de casas */
                     if (job->use_shadows) {
-                        shade *= compute_edge_ao(w, hx, hy, hz, hface, u, v);
+                        /* Revisar si el punto esta bajo techo (cuarto interior de la casa) */
+                        bool indoors = false;
+                        for (int cy = hy + 2; cy <= hy + 11 && cy < WORLD_Y; cy++) {
+                            if (w->voxels[vox_idx(hx, cy, hz)] != 0) { indoors = true; break; }
+                        }
 
-                        /* Solo lanzamos rayo de sombra si la cara mira hacia el sol (ahorra CPU!) */
-                        int f6 = hface % 6;
-                        float ndotl = NRM_X[f6] * SUN_X + NRM_Y[f6] * SUN_Y + NRM_Z[f6] * SUN_Z;
-                        if (ndotl > 0.05f && hdist < 46.0f) {
-                            float sox = hit_x + NRM_X[f6] * 0.06f;
-                            float soy = hit_y + NRM_Y[f6] * 0.06f;
-                            float soz = hit_z + NRM_Z[f6] * 0.06f;
-                            if (world_raycast_shadow(w, sox, soy, soz, SUN_X, SUN_Y, SUN_Z, 18)) {
-                                shade *= 0.64f; /* Sombra solar suave! */
+                        float ao = compute_edge_ao(w, hx, hy, hz, hface, u, v);
+                        if (indoors) {
+                            /* Luz acogedora dentro del cuarto para que el dibujo se vea claro */
+                            shade = shade * (0.72f + ao * 0.28f);
+                            if (shade < 0.78f) shade = 0.78f;
+                        } else {
+                            shade *= ao;
+                            int f6 = hface % 6;
+                            float ndotl = NRM_X[f6] * SUN_X + NRM_Y[f6] * SUN_Y + NRM_Z[f6] * SUN_Z;
+                            if (ndotl > 0.05f && hdist < 46.0f) {
+                                float sox = hit_x + NRM_X[f6] * 0.06f;
+                                float soy = hit_y + NRM_Y[f6] * 0.06f;
+                                float soz = hit_z + NRM_Z[f6] * 0.06f;
+                                if (world_raycast_shadow(w, sox, soy, soz, SUN_X, SUN_Y, SUN_Z, 18)) {
+                                    shade *= 0.64f; /* Sombra solar exterior */
+                                }
                             }
                         }
                     }
@@ -391,10 +447,14 @@ static void render_scanlines(const RenderJob *job, int y0, int y1) {
 
                 /* Resalte suave del bloque apuntado por la mira */
                 if (job->highlight_target && abs(hx - job->tx) <= 1 && abs(hy - job->ty) <= 1 && abs(hz - job->tz) <= 1) {
-                    shade *= 1.14f;
+                    shade *= 1.12f;
                 }
 
                 uint32_t lit = scale_rgb(base_rgb, shade);
+                if (target_border) {
+                    /* Borde luminoso dorado/oscuro para ver exactamente que bloque vas a morder */
+                    lit = lerp_rgb(lit, 0xFFEE55, 0.78f);
+                }
 
                 /* Niebla atmosferica a la distancia */
                 float fog_start = st->is_space ? 64.0f : 40.0f;
@@ -537,13 +597,23 @@ static void render_3d_scene(Game *g, float cx, float cy, float cz, float yaw, fl
             }
         }
     } else {
-        /* 240 -> 360 (escala exacta 3:2 con mapeo entero sin divisiones lentas) */
-        for (int y = 0; y < SCREEN_H; y++) {
-            int sy = (y * 2) / 3;
-            const uint32_t *src = g->render_buf + sy * 240;
-            uint32_t *dst = g->ui_buf + y * SCREEN_W;
-            for (int x = 0; x < SCREEN_W; x++) {
-                dst[x] = src[(x * 2) / 3];
+        /* 240 -> 360 suave (cada bloque 2x2 se expande a 3x3 mezclando pixeles intermedios con bits!) */
+        for (int by = 0; by < 120; by++) {
+            const uint32_t *s0 = g->render_buf + (by * 2) * 240;
+            const uint32_t *s1 = s0 + 240;
+            uint32_t *d0 = g->ui_buf + (by * 3) * SCREEN_W;
+            uint32_t *d1 = d0 + SCREEN_W;
+            uint32_t *d2 = d1 + SCREEN_W;
+            for (int bx = 0; bx < 120; bx++) {
+                int sx = bx * 2;
+                int dx_i = bx * 3;
+                uint32_t a = s0[sx], b = s0[sx + 1];
+                uint32_t c = s1[sx], d = s1[sx + 1];
+                uint32_t ab = avg2_rgb(a, b);
+                uint32_t cd = avg2_rgb(c, d);
+                d0[dx_i] = a;           d0[dx_i + 1] = ab;               d0[dx_i + 2] = b;
+                d1[dx_i] = avg2_rgb(a, c); d1[dx_i + 1] = avg2_rgb(ab, cd); d1[dx_i + 2] = avg2_rgb(b, d);
+                d2[dx_i] = c;           d2[dx_i + 1] = cd;               d2[dx_i + 2] = d;
             }
         }
     }

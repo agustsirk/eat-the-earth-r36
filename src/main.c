@@ -60,6 +60,18 @@ static int run_verify_shots(const char *out_dir) {
     snprintf(path, sizeof(path), "%s/04_flavor_book.bmp", out_dir);
     save_screenshot_bmp(g.ui_buf, path);
 
+    /* 3b. Cozy Bedroom Interior Shot (House 3: x0=36..51, z0=3..14, door at z=14 looking -Z!) */
+    g.state = STATE_PLAYING;
+    g.toast_timer = 0.0f;
+    g.alien_timer = 0.0f;
+    g.save.px = 44.0f; g.save.py = 11.4f; g.save.pz = 13.8f;
+    g.save.yaw = -1.57f; g.save.pitch = -0.10f;
+    g.btn_eat = false; g.btn_eat_just = false;
+    game_update(&g, 0.016f);
+    renderer_draw(&g);
+    snprintf(path, sizeof(path), "%s/06_bedroom_interior.bmp", out_dir);
+    save_screenshot_bmp(g.ui_buf, path);
+
     /* 4. Stage 4: Outer Space eating the Spherical Cake Planet Earth! */
     g.save.calories = 1.8e14;
     for (int i = 0; i < NUM_UTENSILS; i++) g.save.utensil_unlocked[i] = true;

@@ -33,6 +33,9 @@ static inline void set_vox(VoxelWorld *w, int x, int y, int z, uint8_t flv) {
 }
 
 static void fill_box(VoxelWorld *w, int x0, int y0, int z0, int x1, int y1, int z1, uint8_t flv) {
+    if (x0 > x1) { int t = x0; x0 = x1; x1 = t; }
+    if (y0 > y1) { int t = y0; y0 = y1; y1 = t; }
+    if (z0 > z1) { int t = z0; z0 = z1; z1 = t; }
     for (int y = y0; y <= y1; y++)
         for (int z = z0; z <= z1; z++)
             for (int x = x0; x <= x1; x++)
@@ -60,21 +63,84 @@ static void build_tree(VoxelWorld *w, int bx, int by, int bz, int trunk_h, int c
 }
 
 static void build_house(VoxelWorld *w, int x0, int y0, int z0, int sx, int sy, int sz, bool face_south) {
+    /* 1. Exterior solido de vainilla */
     fill_box(w, x0, y0, z0, x0 + sx - 1, y0 + sy - 1, z0 + sz - 1, FLV_VANILLA_BEAN);
+
+    /* 2. Hueco interior (paredes de 1 voxel de grosor) */
+    fill_box(w, x0 + 1, y0, z0 + 1, x0 + sx - 2, y0 + sy - 2, z0 + sz - 2, 0);
+
     int front_z = face_south ? (z0 + sz - 1) : z0;
-    /* Ventanas de azucar azul en la fachada (primer y segundo nivel) */
-    fill_box(w, x0 + 2, y0 + 2, front_z, x0 + 4, y0 + 4, front_z, FLV_BLUE_SUGAR);
-    fill_box(w, x0 + sx - 5, y0 + 2, front_z, x0 + sx - 3, y0 + 4, front_z, FLV_BLUE_SUGAR);
-    if (sy >= 10) {
-        fill_box(w, x0 + 2, y0 + 6, front_z, x0 + 4, y0 + 8, front_z, FLV_BLUE_SUGAR);
-        fill_box(w, x0 + sx - 5, y0 + 6, front_z, x0 + sx - 3, y0 + 8, front_z, FLV_BLUE_SUGAR);
+    int back_z  = face_south ? (z0 + 1) : (z0 + sz - 2);
+    int dir_z   = face_south ? 1 : -1;
+    int mid_x   = x0 + sx / 2;
+    int mid_z   = z0 + sz / 2;
+
+    /* === INTERIOR DEL DIBUJO === */
+
+    /* A. Ventana de 4 paneles con luna (pared izquierda) */
+    int win_x = x0;
+    fill_box(w, win_x, y0 + 4, mid_z - 2, win_x, y0 + 7, mid_z + 2, FLV_BLUE_SUGAR);
+    /* Cruz del marco de la ventana */
+    fill_box(w, win_x, y0 + 5, mid_z - 2, win_x, y0 + 5, mid_z + 2, FLV_VANILLA_BEAN);
+    fill_box(w, win_x, y0 + 4, mid_z,     win_x, y0 + 7, mid_z,     FLV_VANILLA_BEAN);
+    /* Lunita de Lemon Curd */
+    set_vox(w, win_x, y0 + 6, mid_z - 1, FLV_LEMON_CURD);
+    set_vox(w, win_x, y0 + 7, mid_z - 1, FLV_LEMON_CURD);
+
+    /* B. Planta en maceta (esquina izquierda cerca de la ventana) */
+    int px = x0 + 2;
+    int pz = back_z + dir_z;
+    fill_box(w, px, y0, pz, px + 1, y0 + 1, pz + dir_z, FLV_CARAMEL_CRUNCH); /* Maceta */
+    fill_box(w, px, y0 + 2, pz, px, y0 + 4, pz, FLV_MATCHA);                 /* Tallo */
+    set_vox(w, px + 1, y0 + 3, pz, FLV_MATCHA);                              /* Hojas */
+    set_vox(w, px - 1, y0 + 4, pz, FLV_MATCHA);
+    set_vox(w, px, y0 + 5, pz, FLV_MATCHA);
+
+    /* C. Tapete redondo/ovalado en el centro */
+    for (int z = mid_z - 2; z <= mid_z + 2; z++) {
+        for (int x = mid_x - 3; x <= mid_x + 2; x++) {
+            int dx = x - mid_x, dz = z - mid_z;
+            if (dx * dx + dz * dz <= 7) {
+                set_vox(w, x, y0, z, FLV_STRAWBERRY);
+            }
+        }
     }
-    /* Puerta de chocolate + escalon de cookies & cream */
-    fill_box(w, x0 + sx/2 - 1, y0, front_z, x0 + sx/2 + 1, y0 + 4, front_z, FLV_CHOCO_ROLL);
+
+    /* D. Perrito / conejito de pastel sentado en el centro sobre el tapete */
+    int cx = mid_x - 1;
+    int cz = mid_z;
+    /* Cuerpo de vainilla */
+    fill_box(w, cx, y0 + 1, cz, cx + 1, y0 + 2, cz + 1, FLV_VANILLA_BEAN);
+    /* Cabeza de vainilla */
+    fill_box(w, cx, y0 + 3, cz, cx + 1, y0 + 4, cz + 1, FLV_VANILLA_BEAN);
+    /* Orejas largas de chocolate oscuro */
+    set_vox(w, cx - 1, y0 + 4, cz, FLV_CHOCO_ROLL);
+    set_vox(w, cx - 1, y0 + 3, cz, FLV_CHOCO_ROLL);
+    set_vox(w, cx + 2, y0 + 5, cz, FLV_CHOCO_ROLL);
+    set_vox(w, cx + 2, y0 + 4, cz, FLV_CHOCO_ROLL);
+    /* Ojitos y nariz */
+    set_vox(w, cx, y0 + 3, cz + (face_south ? 1 : 0), FLV_CHOCO_ROLL);
+    /* Cojin al lado del perrito */
+    set_vox(w, cx + 2, y0 + 1, cz, FLV_FUNFETTI);
+
+    /* E. Cuadro colgado en la pared del fondo */
+    fill_box(w, mid_x + 1, y0 + 5, back_z - dir_z, mid_x + 3, y0 + 7, back_z - dir_z, FLV_CARAMEL_CRUNCH);
+    set_vox(w, mid_x + 2, y0 + 6, back_z - dir_z, FLV_FUNFETTI);
+
+    /* F. Cama con cabecera (pared derecha) */
+    int bx = x0 + sx - 4;
+    fill_box(w, bx, y0, back_z, bx + 2, y0 + 1, back_z + dir_z * 3, FLV_STRAWBERRY);       /* Colchon y cobija */
+    fill_box(w, bx, y0 + 2, back_z, bx + 2, y0 + 2, back_z + dir_z, FLV_VANILLA_BEAN);     /* Almohada */
+    fill_box(w, bx, y0, back_z, bx + 2, y0 + 3, back_z, FLV_CARAMEL_CRUNCH);               /* Cabecera */
+
+    /* === FACHADA Y TECHO === */
+    /* Puerta ABIERTA (0 = aire) + marco superior + escalon */
+    fill_box(w, x0 + sx/2 - 1, y0, front_z, x0 + sx/2 + 1, y0 + 4, front_z, 0);
+    fill_box(w, x0 + sx/2 - 1, y0 + 5, front_z, x0 + sx/2 + 1, y0 + 5, front_z, FLV_CHOCO_ROLL);
     int step_z = face_south ? (front_z + 1) : (front_z - 1);
     fill_box(w, x0 + sx/2 - 2, y0, step_z, x0 + sx/2 + 2, y0, step_z, FLV_COOKIES_CREAM);
 
-    /* Techo inclinado de pastel de fresa con alero */
+    /* Techo inclinado de pastel de fresa */
     int roof_h = (sz + 1) / 2;
     if (roof_h > 6) roof_h = 6;
     for (int ry = 0; ry < roof_h; ry++) {
