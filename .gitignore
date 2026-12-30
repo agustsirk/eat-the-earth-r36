@@ -1,0 +1,6 @@
+eattheearth
+eattheearth.aarch64
+build_shots/
+*.o
+save.dat
+log.txt
